@@ -1,60 +1,52 @@
 import './index.css';
-
-import { navigateTo } from '@devvit/web/client';
+import { useEffect, useState } from 'react';
 import { context, requestExpandedMode } from '@devvit/web/client';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { InitResponse } from '../shared/api';
 
-export const Splash = () => {
+const Splash = () => {
+  const [init, setInit] = useState<InitResponse | null>(null);
+
+  useEffect(() => {
+    void fetch('/api/init')
+      .then((r) => r.json())
+      .then((data: InitResponse) => setInit(data))
+      .catch(() => {});
+  }, []);
+
+  const hpPct = init ? (init.raid.currentHp / init.raid.maxHp) * 100 : 100;
+
   return (
-    <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-white dark:bg-gray-900">
-      <img
-        className="object-contain w-1/2 max-w-[250px] mx-auto"
-        src="/snoo.png"
-        alt="Snoo"
-      />
-      <div className="flex flex-col items-center gap-2">
-        <h1 className="text-2xl font-bold text-center text-gray-900 dark:text-white">
-          Hey {context.username ?? 'user'} 👋
-        </h1>
-        <p className="text-base text-center text-gray-600 dark:text-gray-300">
-          Edit{' '}
-          <span className="bg-[#e5ebee] dark:bg-gray-700 px-1 py-0.5 rounded">
-            src/client/splash.tsx
-          </span>{' '}
-          to get started.
-        </p>
-      </div>
-      <div className="flex items-center justify-center mt-5">
-        <button
-          className="flex items-center justify-center bg-[#d93900] dark:bg-orange-600 text-white w-auto h-10 rounded-full cursor-pointer transition-colors px-4 hover:bg-[#c23300] dark:hover:bg-orange-700"
-          onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
-        >
-          Tap to Start
-        </button>
-      </div>
-      <footer className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-3 text-[0.8em] text-gray-600 dark:text-gray-400">
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://developers.reddit.com/docs')}
-        >
-          Docs
-        </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://www.reddit.com/r/Devvit')}
-        >
-          r/Devvit
-        </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://discord.com/invite/R7yu2wh9Qz')}
-        >
-          Discord
-        </button>
-      </footer>
+    <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-gray-950 text-white p-4">
+      <h1 className="text-3xl font-bold text-orange-400">Slotter Mage</h1>
+
+      {init && (
+        <div className="w-full max-w-xs space-y-2 text-center">
+          <p className="text-lg font-mono text-red-400">{init.raid.bossId}</p>
+          <div className="w-full h-3 bg-gray-700 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-red-500 rounded-full transition-all"
+              style={{ width: `${hpPct}%` }}
+            />
+          </div>
+          <p className="text-xs text-gray-400">
+            {init.raid.currentHp} / {init.raid.maxHp} HP
+          </p>
+          {init.player && (
+            <p className="text-xs text-gray-500">
+              Hey {context.username ?? 'mage'}! Streak: {init.player.streak}
+            </p>
+          )}
+        </div>
+      )}
+
+      <button
+        className="mt-4 bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 px-8 rounded-full text-lg transition-colors"
+        onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
+      >
+        Play
+      </button>
     </div>
   );
 };
@@ -62,5 +54,5 @@ export const Splash = () => {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <Splash />
-  </StrictMode>
+  </StrictMode>,
 );

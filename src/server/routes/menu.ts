@@ -2,12 +2,14 @@ import { Hono } from 'hono';
 import type { UiResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
 import { createPost } from '../core/post';
+import { createInitialRaid } from '../core/raid';
 
 export const menu = new Hono();
 
 menu.post('/post-create', async (c) => {
   try {
     const post = await createPost();
+    await createInitialRaid(post.id);
 
     return c.json<UiResponse>(
       {
@@ -24,19 +26,4 @@ menu.post('/post-create', async (c) => {
       400
     );
   }
-});
-
-menu.post('/example-form', async (c) => {
-  return c.json<UiResponse>(
-    {
-      showForm: {
-        name: 'exampleForm',
-        form: {
-          title: 'Example form',
-          fields: [{ name: 'message', label: 'Message', type: 'string' }],
-        },
-      },
-    },
-    200
-  );
 });
