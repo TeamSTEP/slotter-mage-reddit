@@ -166,8 +166,22 @@ async function getActiveRaid(): Promise<RaidSnapshot> {
   return raid;
 }
 
+// Self-heals the common case where the app is already installed and the
+// onAppInstall trigger never re-fires on upgrade: if no raid exists yet but we
+// are inside a post, create one for that post.
+async function getOrCreateActiveRaid(): Promise<RaidSnapshot> {
+  try {
+    return await getActiveRaid();
+  } catch (err) {
+    if (err instanceof RaidError && err.code === 'no-active-raid' && context.postId) {
+      return await createInitialRaid(context.postId);
+    }
+    throw err;
+  }
+}
+
 export async function getInit(): Promise<InitResponse> {
-  const raid = await getActiveRaid();
+  const raid = await getOrCreateActiveRaid();
   const userId = context.userId;
   const player = userId ? await readPlayer(userId) : null;
   const latestDefeatRaw = await redis.get(keys.latestDefeat);

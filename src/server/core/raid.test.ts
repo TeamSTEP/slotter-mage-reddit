@@ -204,3 +204,20 @@ test('streak rewards accumulate across multiple days', async () => {
     expect(init.player!.unlockedSymbolIds).toContain('symbol_thorn');
   });
 });
+
+test('getInit lazily creates a raid when none exists but there is a post', async () => {
+  await runWithContext(makeContext(), async () => {
+    // No createInitialRaid call; getInit should self-heal using context.postId.
+    const init = await getInit();
+    expect(init.raid.raidId).toBe('raid_1');
+    expect(init.raid.bossId).toBe('ember_wyrm');
+    expect(init.raid.postId).toBe('t3_testpost');
+    expect(init.raid.currentHp).toBe(5000);
+  });
+});
+
+test('getInit throws no-active-raid when no raid and no post context', async () => {
+  await runWithContext(makeContext({ postId: undefined }), async () => {
+    await expect(getInit()).rejects.toThrow('No active raid');
+  });
+});
