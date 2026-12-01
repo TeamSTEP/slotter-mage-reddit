@@ -1,0 +1,23 @@
+{
+	"mcpServers": {
+		"ai-game-developer": {
+			"disabled": false,
+			"type": "streamable-http",
+			"url": "https://ai-game.dev/mcp",
+			"alwaysAllow": [
+				"list_engine_instances",
+				"unity-tool-list"
+			]
+		},
+		"time": {
+			"command": "uvx",
+			"args": [
+				"mcp-server-time"
+			]
+		},
+		"devvit": {
+			"command": "npx",
+			"args": ["-y", "@devvit/mcp"]
+		}
+	}
+}
