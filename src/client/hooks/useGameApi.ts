@@ -131,7 +131,7 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
   useEffect(() => {
     let disposed = false;
     let connection: { disconnect: () => Promise<void> } | null = null;
-    const channel = state.init?.realtimeChannel ?? 'raid-updates';
+    const channel = state.init?.realtimeChannel ?? 'raid_updates';
 
     void (async () => {
       connection = await connectRealtime({

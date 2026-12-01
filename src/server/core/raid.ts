@@ -20,7 +20,7 @@ const MAX_DAMAGE_PER_RUN = 500;
 const RAID_MAX_HP = 5000;
 const BASE_LOADOUT = ['symbol_fire', 'symbol_leaf', 'symbol_drop'];
 const STREAK_REWARDS = ['symbol_thorn', 'symbol_blaze', 'symbol_frost', 'symbol_venom'];
-const REALTIME_CHANNEL = 'raid-updates';
+const REALTIME_CHANNEL = 'raid_updates';
 
 export class RaidError extends Error {
   constructor(

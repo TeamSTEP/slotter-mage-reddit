@@ -42,7 +42,7 @@ test('getInit returns the active raid and player progress', async () => {
     expect(init.player!.streak).toBe(0);
     expect(init.player!.totalDamage).toBe(0);
     expect(init.latestDefeat).toBeNull();
-    expect(init.realtimeChannel).toBe('raid-updates');
+    expect(init.realtimeChannel).toBe('raid_updates');
   });
 });
 
