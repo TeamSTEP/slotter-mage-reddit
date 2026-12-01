@@ -78,4 +78,10 @@ export default defineConfig([
     plugins: { js },
     extends: ['js/recommended'],
   },
+  {
+    // TypeScript already checks undefined identifiers, and no-undef can't see
+    // `declare global` (e.g. createUnityInstance in src/client/unity.ts).
+    files: ['**/*.{ts,tsx}'],
+    rules: { 'no-undef': 'off' },
+  },
 ]);
