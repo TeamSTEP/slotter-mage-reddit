@@ -1,0 +1,50 @@
+import type { FirstSpinEvent, RunFinishedEvent } from '../shared/api';
+
+export type BridgeHandlers = {
+  onReady: () => void;
+  onFirstSpin: (payload: FirstSpinEvent) => void;
+  onRunFinished: (payload: RunFinishedEvent) => void;
+};
+
+declare global {
+  interface Window {
+    devvitBridge?: {
+      send: (eventName: string, jsonPayload: string) => void;
+    };
+  }
+}
+
+let handlers: BridgeHandlers | null = null;
+
+export function setBridgeHandlers(next: BridgeHandlers): void {
+  handlers = next;
+}
+
+function dispatch(eventName: string, jsonPayload: string): void {
+  if (!handlers) return;
+
+  let payload: unknown = {};
+  try {
+    payload = JSON.parse(jsonPayload);
+  } catch {
+    // Malformed payload; fall back to an empty object.
+  }
+
+  switch (eventName) {
+    case 'ready':
+      handlers.onReady();
+      break;
+    case 'firstSpin':
+      handlers.onFirstSpin(payload as FirstSpinEvent);
+      break;
+    case 'runFinished':
+      handlers.onRunFinished(payload as RunFinishedEvent);
+      break;
+    default:
+      console.warn(`[bridge] unhandled Unity event: ${eventName}`);
+  }
+}
+
+// Installed once at module load so it exists before Unity boots and its first
+// "ready" event fires. Re-assignment on hot reload is safe.
+window.devvitBridge = { send: dispatch };

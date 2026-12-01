@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UnityInstance } from '../unity';
 
 const BUILD = '/game/Build';
+
+// The GameObject hosting the RedditGameManager MonoBehaviour, and therefore the
+// target of every host -> Unity SendMessage call.
+export const UNITY_GAME_OBJECT = 'RedditGameManager';
 
 const loadScript = (src: string) =>
   new Promise<void>((resolve, reject) => {
@@ -50,5 +54,9 @@ export const useUnity = () => {
       .catch((e: unknown) => setError(String(e)));
   }, []);
 
-  return { canvasRef, instanceRef, progress, error };
+  const sendMessage = useCallback((method: string, json: string) => {
+    instanceRef.current?.SendMessage(UNITY_GAME_OBJECT, method, json);
+  }, []);
+
+  return { canvasRef, instanceRef, progress, error, sendMessage };
 };

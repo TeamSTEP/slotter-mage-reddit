@@ -315,9 +315,6 @@ export async function finishRun(
   if (!Number.isFinite(damage) || damage < 0) {
     throw new RaidError('invalid-damage', 'Damage must be a non-negative finite number');
   }
-  if (damage > run.maxDamagePerRun) {
-    throw new RaidError('damage-exceeds-cap', `Damage ${damage} exceeds cap ${run.maxDamagePerRun}`);
-  }
 
   const raid = await readRaid(run.raidId);
   if (!raid) {
@@ -342,7 +339,7 @@ export async function finishRun(
     };
   }
 
-  const damageCounted = Math.min(damage, raid.currentHp);
+  const damageCounted = Math.min(damage, run.maxDamagePerRun, raid.currentHp);
   const newHp = Math.max(0, raid.currentHp - damageCounted);
   const killingBlow = newHp === 0 && raid.currentHp > 0;
 

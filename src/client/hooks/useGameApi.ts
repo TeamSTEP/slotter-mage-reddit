@@ -1,21 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { connectRealtime } from '@devvit/web/client';
 import type {
-  InitResponse,
-  RunStartResponse,
-  CheckInResponse,
-  RunFinishResponse,
   BossDefeatedEvent,
+  CheckInResponse,
+  FirstSpinEvent,
+  InitResponse,
+  RunFinishedEvent,
+  RunFinishResponse,
+  RunStartResponse,
 } from '../../shared/api';
-
-type GamePhase = 'loading' | 'idle' | 'in-run' | 'run-finished' | 'error';
+import { setBridgeHandlers } from '../bridge';
 
 type GameState = {
-  phase: GamePhase;
   init: InitResponse | null;
-  run: RunStartResponse | null;
-  checkIn: CheckInResponse | null;
-  finish: RunFinishResponse | null;
   toast: string | null;
   error: string | null;
 };
@@ -26,22 +23,26 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...options?.headers },
   });
   if (!res.ok) {
-    const body = await res.json();
-    throw new Error(body.error ?? `API error ${res.status}`);
+    let message = `API error ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      // Non-JSON error body; keep the generic message.
+    }
+    throw new Error(message);
   }
-  return res.json() as Promise<T>;
+  return (await res.json()) as T;
 }
 
-export function useGameApi() {
-  const [state, setState] = useState<GameState>({
-    phase: 'loading',
-    init: null,
-    run: null,
-    checkIn: null,
-    finish: null,
-    toast: null,
-    error: null,
-  });
+/**
+ * Bridges the Unity game and the Devvit server. Unity pushes events through
+ * window.devvitBridge.send (installed by ../bridge), which this hook routes to
+ * the server API; the responses are sent back into Unity via SendMessage.
+ * The Reddit user context is resolved server-side from the Devvit request.
+ */
+export function useGameApi(sendMessage: (method: string, json: string) => void) {
+  const [state, setState] = useState<GameState>({ init: null, toast: null, error: null });
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenEventsRef = useRef(new Set<string>());
 
@@ -56,25 +57,82 @@ export function useGameApi() {
   const refresh = useCallback(async () => {
     try {
       const init = await apiFetch<InitResponse>('/init');
-      setState((s) => ({ ...s, init, phase: s.phase === 'loading' ? 'idle' : s.phase }));
+      setState((s) => ({ ...s, init }));
     } catch (err) {
       setState((s) => ({
         ...s,
-        phase: 'error',
         error: err instanceof Error ? err.message : 'Failed to load',
       }));
     }
   }, []);
 
+  const startRun = useCallback(async () => {
+    try {
+      const run = await apiFetch<RunStartResponse>('/runs/start', { method: 'POST' });
+      sendMessage('BeginRun', JSON.stringify(run));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to start run');
+    }
+  }, [sendMessage, showToast]);
+
+  const handleFirstSpin = useCallback(
+    async (payload: FirstSpinEvent) => {
+      try {
+        const result = await apiFetch<CheckInResponse>('/runs/spin', {
+          method: 'POST',
+          body: JSON.stringify({ runId: payload.runId }),
+        });
+        sendMessage('CheckInResult', JSON.stringify(result));
+        if (result.status === 'checked-in') {
+          showToast(
+            `Streak: ${result.streak}${result.unlockedSymbolId ? ` · Unlocked ${result.unlockedSymbolId}` : ''}`,
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Check-in failed');
+      }
+    },
+    [sendMessage, showToast],
+  );
+
+  const handleRunFinished = useCallback(
+    async (payload: RunFinishedEvent) => {
+      try {
+        const result = await apiFetch<RunFinishResponse>('/runs/finish', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        sendMessage('RunResult', JSON.stringify(result));
+        if (result.killingBlow) {
+          showToast('You landed the killing blow!');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to submit run');
+      }
+    },
+    [sendMessage, showToast],
+  );
+
+  // Route Unity's outbound events to the server, and the responses back to Unity.
+  useEffect(() => {
+    setBridgeHandlers({
+      onReady: () => void startRun(),
+      onFirstSpin: (payload) => void handleFirstSpin(payload),
+      onRunFinished: (payload) => void handleRunFinished(payload),
+    });
+  }, [startRun, handleFirstSpin, handleRunFinished]);
+
+  // Load the raid state once for the realtime channel and any HUD needs.
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
+  // Subscribe to boss-defeat broadcasts and forward them into Unity.
   useEffect(() => {
     let disposed = false;
     let connection: { disconnect: () => Promise<void> } | null = null;
-
     const channel = state.init?.realtimeChannel ?? 'raid-updates';
+
     void (async () => {
       connection = await connectRealtime({
         channel,
@@ -82,10 +140,9 @@ export function useGameApi() {
           const event = data as BossDefeatedEvent;
           if (!event.eventId || seenEventsRef.current.has(event.eventId)) return;
           seenEventsRef.current.add(event.eventId);
-          showToast(
-            `u/${event.killerUsername} landed the killing blow on ${event.bossId}! Next boss: ${event.nextBossId}`,
-          );
-          void refresh();
+          const message = `u/${event.killerUsername} defeated ${event.bossId}! Next boss: ${event.nextBossId}`;
+          showToast(message);
+          sendMessage('ShowToast', JSON.stringify({ message }));
         },
       });
       if (disposed) void connection.disconnect();
@@ -95,65 +152,7 @@ export function useGameApi() {
       disposed = true;
       void connection?.disconnect();
     };
-  }, [state.init?.realtimeChannel, showToast, refresh]);
+  }, [state.init?.realtimeChannel, showToast, sendMessage]);
 
-  const startRun = useCallback(async () => {
-    try {
-      setState((s) => ({ ...s, phase: 'in-run', error: null }));
-      const run = await apiFetch<RunStartResponse>('/runs/start', { method: 'POST' });
-      setState((s) => ({ ...s, run, checkIn: null, finish: null }));
-    } catch (err) {
-      setState((s) => ({
-        ...s,
-        phase: 'idle',
-        error: err instanceof Error ? err.message : 'Failed to start run',
-      }));
-    }
-  }, []);
-
-  const mockSpin = useCallback(async () => {
-    if (!state.run) return;
-    try {
-      const checkIn = await apiFetch<CheckInResponse>('/runs/spin', {
-        method: 'POST',
-        body: JSON.stringify({ runId: state.run.runId }),
-      });
-      setState((s) => ({ ...s, checkIn }));
-      if (checkIn.status === 'checked-in') {
-        showToast(
-          `Streak: ${checkIn.streak}!${checkIn.unlockedSymbolId ? ` Unlocked: ${checkIn.unlockedSymbolId}` : ''}`,
-        );
-      }
-    } catch (err) {
-      setState((s) => ({ ...s, error: err instanceof Error ? err.message : 'Spin failed' }));
-    }
-  }, [state.run, showToast]);
-
-  const mockFinish = useCallback(
-    async (damage: number, outcome: 'win' | 'loss') => {
-      if (!state.run) return;
-      try {
-        const turns = Math.floor(Math.random() * 10) + 3;
-        const finish = await apiFetch<RunFinishResponse>('/runs/finish', {
-          method: 'POST',
-          body: JSON.stringify({ runId: state.run.runId, damage, turns, outcome }),
-        });
-        setState((s) => ({ ...s, finish, phase: 'run-finished' }));
-        if (finish.killingBlow) {
-          showToast('You landed the killing blow!');
-        }
-        void refresh();
-      } catch (err) {
-        setState((s) => ({ ...s, error: err instanceof Error ? err.message : 'Finish failed' }));
-      }
-    },
-    [state.run, showToast, refresh],
-  );
-
-  const backToIdle = useCallback(() => {
-    setState((s) => ({ ...s, phase: 'idle', run: null, checkIn: null, finish: null, error: null }));
-    void refresh();
-  }, [refresh]);
-
-  return { state, startRun, mockSpin, mockFinish, backToIdle, refresh };
+  return { state };
 }

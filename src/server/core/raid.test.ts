@@ -108,11 +108,14 @@ test('finishRun is idempotent (duplicate finish returns same result)', async () 
   });
 });
 
-test('finishRun rejects damage exceeding the cap', async () => {
+test('finishRun clamps damage to the per-run cap', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost');
     const run = await startRun();
-    await expect(finishRun(run.runId, 600, 5, 'win')).rejects.toThrow('exceeds cap');
+    const result = await finishRun(run.runId, 600, 5, 'win');
+    expect(result.status).toBe('counted');
+    expect(result.damageCounted).toBe(500);
+    expect(result.sharedHp).toBe(4500);
   });
 });
 

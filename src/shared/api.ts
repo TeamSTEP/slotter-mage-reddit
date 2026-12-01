@@ -104,3 +104,15 @@ export type FlairSyncResponse = {
   status: 'synced';
   tier: string;
 };
+
+// Unity -> host events (carried over window.devvitBridge.send).
+export type FirstSpinEvent = {
+  runId: string;
+};
+
+export type RunFinishedEvent = {
+  runId: string;
+  damage: number;
+  turns: number;
+  outcome: 'win' | 'loss';
+};
