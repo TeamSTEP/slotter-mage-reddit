@@ -14,7 +14,8 @@
     "prettier": "prettier --write .",
     "test:types": "tsc --build",
     "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"src/**/*.test.ts\"",
-    "unity:patch": "node scripts/patch-unity-loader.mjs"
+    "unity:patch": "node scripts/patch-unity-loader.mjs",
+    "unity:import": "node scripts/unity-import.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
@@ -22,9 +23,9 @@
   "dependencies": {
     "@devvit/start": "0.15.6",
     "@devvit/web": "0.15.6",
-    "@hono/node-server": "2.1.6",
+    "@hono/node-server": "2.1.11",
     "devvit": "0.15.6",
-    "hono": "4.13.17",
+    "hono": "4.13.23",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
