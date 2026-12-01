@@ -2,21 +2,48 @@ import { useEffect, useState } from 'react';
 import { context, requestExpandedMode } from '@devvit/web/client';
 import type { InitResponse } from '../shared/api';
 
+type SplashState =
+  | { status: 'loading' }
+  | { status: 'ready'; init: InitResponse }
+  | { status: 'error'; message: string };
+
 export const SplashScreen = () => {
-  const [init, setInit] = useState<InitResponse | null>(null);
+  const [state, setState] = useState<SplashState>({ status: 'loading' });
 
   useEffect(() => {
-    void fetch('/api/init')
-      .then((r) => r.json())
-      .then((data: InitResponse) => setInit(data))
-      .catch(() => {});
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/init');
+        if (!res.ok) {
+          throw new Error(`Failed to load (${res.status})`);
+        }
+        const init = (await res.json()) as InitResponse;
+        if (!cancelled) setState({ status: 'ready', init });
+      } catch (err) {
+        if (!cancelled) {
+          setState({
+            status: 'error',
+            message: err instanceof Error ? err.message : 'Failed to load',
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
+  const init = state.status === 'ready' ? state.init : null;
   const hpPct = init ? (init.raid.currentHp / init.raid.maxHp) * 100 : 100;
 
   return (
     <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-gray-950 text-white p-4">
       <h1 className="text-3xl font-bold text-orange-400">Slotter Mage</h1>
+
+      {state.status === 'error' && (
+        <p className="text-sm text-red-400 text-center max-w-xs">{state.message}</p>
+      )}
 
       {init && (
         <div className="w-full max-w-xs space-y-2 text-center">
