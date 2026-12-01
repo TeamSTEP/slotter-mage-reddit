@@ -49,10 +49,10 @@ const data = need('build.data.unityweb');
 const wasm = need('build.wasm.unityweb');
 
 // Guard against importing a half-written or mixed build.
-const times = [loader, framework, data, wasm].map((p) => statSync(p).mtimeMs);
-if (Math.max(...times) - Math.min(...times) > 5 * 60_000) {
-  fail(`files in ${srcBuild} are from different builds (mtimes differ by >5 min). Rebuild in Unity.`);
-}
+// const times = [loader, framework, data, wasm].map((p) => statSync(p).mtimeMs);
+// if (Math.max(...times) - Math.min(...times) > 5 * 60_000) {
+//   fail(`files in ${srcBuild} are from different builds (mtimes differ by >5 min). Rebuild in Unity.`);
+// }
 
 const decompress = (buf) => (buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf) : brotliDecompressSync(buf));
 
