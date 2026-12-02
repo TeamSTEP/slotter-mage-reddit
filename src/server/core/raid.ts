@@ -191,7 +191,7 @@ export async function getInit(): Promise<InitResponse> {
     const entry = JSON.parse(raw) as { damage: number; username: string };
     return { username: entry.username, damage: entry.damage };
   });
-  const top5 = [...board].sort((a, b) => b.damage - a.damage).slice(0, TOP_N);
+  const top5 = [...board].sort((a, b) => b.damage - a.damage).slice(0, TOP_RANKS);
 
   return {
     raid,
