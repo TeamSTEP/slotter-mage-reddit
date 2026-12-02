@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { T1, T3 } from '@devvit/shared-types/tid.js';
 import { context, redis, realtime, reddit } from '@devvit/web/server';
 import type {
   BossDefeatedEvent,
@@ -61,6 +62,7 @@ const keys = {
   run: (id: string) => `run:${id}`,
   player: (userId: string) => `player:${userId}`,
   pending: (raidId: string) => `raid:${raidId}:pending`,
+  statusComment: (postId: string) => `raid:${postId}:statusComment`,
 };
 
 function utcDayId(now: Date): string {
@@ -69,6 +71,14 @@ function utcDayId(now: Date): string {
 
 function nextWindowBoundary(now: Date): Date {
   return new Date(Math.ceil(now.getTime() / DAMAGE_WINDOW_MS) * DAMAGE_WINDOW_MS);
+}
+
+// Human-readable label for the damage window that just closed, e.g. "18:00-19:00 UTC".
+function formatClosedWindow(now: Date): string {
+  const end = Math.floor(now.getTime() / DAMAGE_WINDOW_MS) * DAMAGE_WINDOW_MS;
+  const start = end - DAMAGE_WINDOW_MS;
+  const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+  return `${hhmm(start)}-${hhmm(end)} UTC`;
 }
 
 async function readRaid(raidId: string): Promise<RaidSnapshot | null> {
@@ -391,10 +401,52 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   };
 }
 
+// The pinned status comment is created once per post and then edited in place,
+// so the subreddit gets one rolling leaderboard instead of a new comment per hour.
+async function upsertStatusComment(postId: string, text: string): Promise<void> {
+  const redisId = keys.statusComment(postId);
+  const existingId = await redis.get(redisId);
+
+  if (existingId) {
+    try {
+      const comment = await reddit.getCommentById(T1(existingId));
+      await comment.edit({ text });
+      return;
+    } catch (err) {
+      // Deleted by a moderator or lost with the post: fall through and repost.
+      console.warn('[statusComment] edit failed, creating a replacement:', err);
+    }
+  }
+
+  const comment = await reddit.submitComment({ id: T3(postId), text, runAs: 'APP' });
+  await redis.set(redisId, comment.id);
+  try {
+    await comment.distinguish(true);
+  } catch (err) {
+    console.error('[statusComment] could not sticky the comment:', err);
+  }
+}
+
+// Refresh an existing status comment without ever creating one, so an empty
+// hour on a brand-new raid does not leave a "no damage" comment behind.
+async function clearStatusComment(postId: string, text: string): Promise<void> {
+  const redisId = keys.statusComment(postId);
+  const existingId = await redis.get(redisId);
+  if (!existingId) return;
+  try {
+    const comment = await reddit.getCommentById(T1(existingId));
+    await comment.edit({ text });
+  } catch (err) {
+    console.warn('[statusComment] could not clear the comment:', err);
+    await redis.del(redisId);
+  }
+}
+
 // Hourly scheduler job: sum every player's best damage in the window for the
 // active raid, apply HP and shield damage independently, announce a kill and
-// generate a fresh raid UID when defeated, and post the top-5 comment.
-// Skips entirely if no damage was recorded.
+// generate a fresh raid UID when defeated, and write the closed window's
+// top-5 into the post's pinned status comment. Skips entirely if no damage
+// was recorded.
 export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   let raid: RaidSnapshot;
   try {
@@ -414,7 +466,11 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
     const parsed = JSON.parse(raw) as { damage: number; shieldDamage: number; username: string };
     return { userId, damage: parsed.damage, shieldDamage: parsed.shieldDamage, username: parsed.username };
   });
+  const windowLabel = formatClosedWindow(new Date());
   if (entries.length === 0) {
+    // Refresh only an existing comment: a brand-new raid must not open with a
+    // "no damage" remark pinned to the post.
+    await clearStatusComment(raid.postId, `No damage was dealt ${windowLabel}.`);
     return { applied: false };
   }
 
@@ -440,15 +496,14 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   }
   await writeRaid(raid);
 
-  // Top-5 recognition comment.
+  // Top-5 recognition comment, edited in place as the pinned leaderboard.
   const top5 = entries.sort((a, b) => b.damage - a.damage).slice(0, TOP_RANKS);
   const lines = top5.map((e, i) => `${i + 1}. u/${e.username} — ${e.damage} dmg`);
   try {
-    await reddit.submitComment({
-      id: raid.postId as `t3_${string}`,
-      text: `Top damage dealers this hour:\n\n${lines.join('\n')}`,
-      runAs: 'APP',
-    });
+    await upsertStatusComment(
+      raid.postId,
+      `Top damage dealers ${windowLabel}:\n\n${lines.join('\n')}`,
+    );
   } catch (err) {
     console.error('[applyPendingDamage] comment failed:', err);
   }
@@ -484,14 +539,28 @@ export async function createInitialRaid(postId: string, subredditName: string): 
 }
 
 // Devvit Redis cannot list keys, so a full flush is impossible. Clear every key
-// the app knows about: the active raid and its pending damage, the defeat
-// banner, and the calling moderator's player state. The next getInit() inside a
-// post self-heals a fresh raid via getOrCreateActiveRaid().
+// the app knows about: the active raid and its pending damage, the pinned status
+// comment, the defeat banner, and the calling moderator's player state. The next
+// getInit() inside a post self-heals a fresh raid via getOrCreateActiveRaid().
 export async function resetRaidData(): Promise<void> {
   const activeId = await redis.get(keys.activeRaid);
   const toDelete = [keys.activeRaid, keys.latestDefeat];
+  const raid = activeId ? await readRaid(activeId) : null;
   if (activeId) {
     toDelete.push(keys.raid(activeId), keys.pending(activeId));
+  }
+  if (raid?.postId) {
+    const redisId = keys.statusComment(raid.postId);
+    const commentId = await redis.get(redisId);
+    if (commentId) {
+      try {
+        const comment = await reddit.getCommentById(T1(commentId));
+        await comment.delete();
+      } catch (err) {
+        console.warn('[resetRaidData] status comment cleanup failed:', err);
+      }
+    }
+    toDelete.push(redisId);
   }
   if (context.userId) {
     toDelete.push(keys.player(context.userId));

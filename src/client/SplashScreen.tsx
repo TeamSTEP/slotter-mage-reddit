@@ -39,7 +39,8 @@ export const SplashScreen = () => {
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+
+    const load = async () => {
       try {
         const res = await fetch('/api/init');
         if (!res.ok) {
@@ -48,16 +49,35 @@ export const SplashScreen = () => {
         const init = (await res.json()) as InitResponse;
         if (!cancelled) setState({ status: 'ready', init });
       } catch (err) {
+        // Keep a board that already loaded; only surface a first-load failure.
         if (!cancelled) {
-          setState({
-            status: 'error',
-            message: err instanceof Error ? err.message : 'Failed to load',
-          });
+          setState((prev) =>
+            prev.status === 'ready'
+              ? prev
+              : {
+                  status: 'error',
+                  message: err instanceof Error ? err.message : 'Failed to load',
+                },
+          );
         }
       }
-    })();
+    };
+
+    void load();
+    // The board shows the current, still-open damage window, so it has to be
+    // re-read while the inline post is visible; hidden instances cost nothing.
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     return () => {
       cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
