@@ -2,8 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { connectRealtime } from '@devvit/web/client';
 import type {
   BossDefeatedEvent,
-  CheckInResponse,
-  FirstSpinEvent,
   InitResponse,
   RunFinishedEvent,
   RunFinishResponse,
@@ -68,32 +66,15 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
 
   const startRun = useCallback(async () => {
     try {
-      const run = await apiFetch<RunStartResponse>('/runs/start', { method: 'POST' });
+      const run = await apiFetch<RunStartResponse>('/runs/start', {
+        method: 'POST',
+        body: '{}',
+      });
       sendMessage('BeginRun', JSON.stringify(run));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to start run');
     }
   }, [sendMessage, showToast]);
-
-  const handleFirstSpin = useCallback(
-    async (payload: FirstSpinEvent) => {
-      try {
-        const result = await apiFetch<CheckInResponse>('/runs/spin', {
-          method: 'POST',
-          body: JSON.stringify({ runId: payload.runId }),
-        });
-        sendMessage('CheckInResult', JSON.stringify(result));
-        if (result.status === 'checked-in') {
-          showToast(
-            `Streak: ${result.streak}${result.unlockedSymbolId ? ` · Unlocked ${result.unlockedSymbolId}` : ''}`,
-          );
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Check-in failed');
-      }
-    },
-    [sendMessage, showToast],
-  );
 
   const handleRunFinished = useCallback(
     async (payload: RunFinishedEvent) => {
@@ -103,9 +84,6 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
           body: JSON.stringify(payload),
         });
         sendMessage('RunResult', JSON.stringify(result));
-        if (result.killingBlow) {
-          showToast('You landed the killing blow!');
-        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to submit run');
       }
@@ -117,10 +95,9 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
   useEffect(() => {
     setBridgeHandlers({
       onReady: () => void startRun(),
-      onFirstSpin: (payload) => void handleFirstSpin(payload),
       onRunFinished: (payload) => void handleRunFinished(payload),
     });
-  }, [startRun, handleFirstSpin, handleRunFinished]);
+  }, [startRun, handleRunFinished]);
 
   // Load the raid state once for the realtime channel and any HUD needs.
   useEffect(() => {
@@ -140,7 +117,7 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
           const event = data as BossDefeatedEvent;
           if (!event.eventId || seenEventsRef.current.has(event.eventId)) return;
           seenEventsRef.current.add(event.eventId);
-          const message = `u/${event.killerUsername} defeated ${event.bossId}! Next boss: ${event.nextBossId}`;
+          const message = `${event.bossId} was defeated! Next boss: ${event.nextBossId}`;
           showToast(message);
           sendMessage('ShowToast', JSON.stringify({ message }));
         },

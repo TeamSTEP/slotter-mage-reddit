@@ -1,25 +1,24 @@
 import { context, redis, realtime, reddit } from '@devvit/web/server';
 import type {
   BossDefeatedEvent,
-  CheckInResponse,
   InitResponse,
-  PlayerProgress,
+  PlayerState,
   RaidSnapshot,
+  RunFinishRequest,
   RunFinishResponse,
+  RunOutcome,
+  RunStartRequest,
   RunStartResponse,
-  ShareRunResponse,
-  CarryoverClaimResponse,
-  FlairSyncResponse,
 } from '../../shared/api';
 
 const MS_PER_DAY = 86_400_000;
-const DAY_DURATION_MS = 12 * 60 * 60 * 1000;
-const RAID_DURATION_MS = 3 * MS_PER_DAY;
-const RULES_VERSION = 1;
-const MAX_DAMAGE_PER_RUN = 500;
-const RAID_MAX_HP = 5000;
-const BASE_LOADOUT = ['symbol_fire', 'symbol_leaf', 'symbol_drop'];
-const STREAK_REWARDS = ['symbol_thorn', 'symbol_blaze', 'symbol_frost', 'symbol_venom'];
+// Damage is aggregated over this window, then applied by the scheduler.
+// "Adjustable" — change this and the devvit.json cron together.
+const DAMAGE_WINDOW_MS = 60 * 60 * 1000;
+const TOP_N = 5;
+// Fallback initial values, used only when the game has not yet seeded the boss.
+const DEFAULT_HP = 5000;
+const DEFAULT_SHIELD = 1000;
 const REALTIME_CHANNEL = 'raid_updates';
 
 export class RaidError extends Error {
@@ -35,24 +34,13 @@ export class RaidError extends Error {
 type RunRecord = {
   runId: string;
   raidId: string;
-  dayId: string;
   userId: string;
   username: string;
-  postId: string;
-  bossId: string;
-  seed: number;
-  rulesVersion: number;
-  maxDamagePerRun: number;
-  loadoutSymbolIds: string[];
-  sharedHpAtStart: number;
   status: 'started' | 'finished';
-  checkedIn: boolean;
-  damage: number | null;
-  turns: number | null;
-  outcome: 'win' | 'loss' | null;
-  damageCounted: number;
-  killingBlow: boolean;
-  commentId: string | null;
+  finalDamage: number;
+  outcome: RunOutcome | null;
+  startHand: string[];
+  bonusHand: string[];
 };
 
 const keys = {
@@ -62,15 +50,15 @@ const keys = {
   latestDefeat: 'raid:latestDefeat',
   run: (id: string) => `run:${id}`,
   player: (userId: string) => `player:${userId}`,
-  dayStreak: (userId: string, dayId: string) => `streak:${userId}:${dayId}`,
+  pending: 'damage:pending',
 };
 
 function utcDayId(now: Date): string {
   return now.toISOString().slice(0, 10);
 }
 
-function isoPlus(ms: number): string {
-  return new Date(Date.now() + ms).toISOString();
+function nextWindowBoundary(now: Date): Date {
+  return new Date(Math.ceil(now.getTime() / DAMAGE_WINDOW_MS) * DAMAGE_WINDOW_MS);
 }
 
 async function readRaid(raidId: string): Promise<RaidSnapshot | null> {
@@ -91,23 +79,20 @@ async function writeRun(run: RunRecord): Promise<void> {
   await redis.set(keys.run(run.runId), JSON.stringify(run));
 }
 
-const EMPTY_PLAYER: PlayerProgress = {
+const EMPTY_PLAYER: PlayerState = {
   streak: 0,
-  contributedToday: false,
+  lastRunDay: null,
+  startHand: [],
+  bonusHand: [],
   totalDamage: 0,
-  unlockedSymbolIds: [],
-  carryoverSymbolId: null,
-  carryoverEligible: false,
-  carryoverClaimed: false,
-  flairTier: null,
 };
 
-async function readPlayer(userId: string): Promise<PlayerProgress> {
+async function readPlayer(userId: string): Promise<PlayerState> {
   const raw = await redis.get(keys.player(userId));
-  return raw ? (JSON.parse(raw) as PlayerProgress) : { ...EMPTY_PLAYER };
+  return raw ? (JSON.parse(raw) as PlayerState) : { ...EMPTY_PLAYER };
 }
 
-async function writePlayer(userId: string, player: PlayerProgress): Promise<void> {
+async function writePlayer(userId: string, player: PlayerState): Promise<void> {
   await redis.set(keys.player(userId), JSON.stringify(player));
 }
 
@@ -116,36 +101,23 @@ function bossIdForSequence(seq: number): string {
   return bosses[(seq - 1) % bosses.length] ?? 'ember_wyrm';
 }
 
-function seedForRaid(raidId: string, dayId: string): number {
-  let hash = 0x811c9dc5;
-  const input = `${raidId}:${dayId}`;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return Math.abs(hash) % 2_000_000_000;
-}
-
 async function nextRaidSequence(): Promise<number> {
   return redis.incrBy(keys.nextSeq, 1);
 }
 
-function buildRaidSnapshot(postId: string, seq: number): RaidSnapshot {
-  const raidId = `raid_${seq}`;
-  const dayId = utcDayId(new Date());
+function buildRaidSnapshot(postId: string, subredditName: string, seq: number): RaidSnapshot {
   return {
-    raidId,
-    dayId,
+    raidId: `raid_${seq}`,
     bossId: bossIdForSequence(seq),
-    seed: seedForRaid(raidId, dayId),
+    currentHp: DEFAULT_HP,
+    currentShield: DEFAULT_SHIELD,
+    initialHp: DEFAULT_HP,
+    initialShield: DEFAULT_SHIELD,
     status: 'active',
-    maxHp: RAID_MAX_HP,
-    currentHp: RAID_MAX_HP,
     postId,
-    deadlineAt: isoPlus(RAID_DURATION_MS),
-    dayResetAt: isoPlus(DAY_DURATION_MS),
-    rulesVersion: RULES_VERSION,
-    maxDamagePerRun: MAX_DAMAGE_PER_RUN,
+    subredditName,
+    lastAppliedAt: new Date().toISOString(),
+    seeded: false,
   };
 }
 
@@ -166,15 +138,14 @@ async function getActiveRaid(): Promise<RaidSnapshot> {
   return raid;
 }
 
-// Self-heals the common case where the app is already installed and the
-// onAppInstall trigger never re-fires on upgrade: if no raid exists yet but we
-// are inside a post, create one for that post.
+// Self-heals the redeploy case where the onAppInstall trigger never re-fires:
+// if no raid exists yet but we are inside a post, create one for that post.
 async function getOrCreateActiveRaid(): Promise<RaidSnapshot> {
   try {
     return await getActiveRaid();
   } catch (err) {
     if (err instanceof RaidError && err.code === 'no-active-raid' && context.postId) {
-      return await createInitialRaid(context.postId);
+      return await createInitialRaid(context.postId, context.subredditName ?? '');
     }
     throw err;
   }
@@ -189,143 +160,86 @@ export async function getInit(): Promise<InitResponse> {
     ? (JSON.parse(latestDefeatRaw) as BossDefeatedEvent)
     : null;
 
-  const today = utcDayId(new Date());
-  if (raid.dayId !== today) {
-    raid.dayId = today;
-    raid.seed = seedForRaid(raid.raidId, today);
-    raid.dayResetAt = isoPlus(DAY_DURATION_MS);
-    await writeRaid(raid);
-  }
-
-  return { raid, player, latestDefeat, realtimeChannel: REALTIME_CHANNEL };
+  return {
+    raid,
+    player,
+    latestDefeat,
+    realtimeChannel: REALTIME_CHANNEL,
+    nextApplyAt: nextWindowBoundary(new Date()).toISOString(),
+  };
 }
 
-export async function startRun(): Promise<RunStartResponse> {
+export async function startRun(body: RunStartRequest = {}): Promise<RunStartResponse> {
   const userId = context.userId;
   const username = context.username;
   if (!userId || !username) {
     throw new RaidError('unauthenticated', 'You must be signed in to play');
   }
 
-  const raid = await getActiveRaid();
+  const raid = await getOrCreateActiveRaid();
   if (raid.status !== 'active') {
     throw new RaidError('raid-closed', 'This raid has ended');
   }
 
-  const player = await readPlayer(userId);
-  const loadout = [...BASE_LOADOUT, ...player.unlockedSymbolIds];
-  if (player.carryoverSymbolId && !loadout.includes(player.carryoverSymbolId)) {
-    loadout.push(player.carryoverSymbolId);
+  // The game declares the boss's initial HP/shield; seed a fresh raid once.
+  if (!raid.seeded && body.maxHp != null && body.maxHp > 0) {
+    raid.initialHp = body.maxHp;
+    raid.currentHp = body.maxHp;
+    raid.initialShield = body.maxShield ?? 0;
+    raid.currentShield = body.maxShield ?? 0;
+    raid.seeded = true;
+    await writeRaid(raid);
   }
 
+  const player = await readPlayer(userId);
   const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const run: RunRecord = {
     runId,
     raidId: raid.raidId,
-    dayId: raid.dayId,
     userId,
     username,
-    postId: raid.postId,
-    bossId: raid.bossId,
-    seed: raid.seed,
-    rulesVersion: raid.rulesVersion,
-    maxDamagePerRun: raid.maxDamagePerRun,
-    loadoutSymbolIds: loadout,
-    sharedHpAtStart: raid.currentHp,
     status: 'started',
-    checkedIn: false,
-    damage: null,
-    turns: null,
+    finalDamage: 0,
     outcome: null,
-    damageCounted: 0,
-    killingBlow: false,
-    commentId: null,
+    startHand: player.startHand,
+    bonusHand: player.bonusHand,
   };
   await writeRun(run);
 
   return {
     runId,
     raidId: raid.raidId,
-    dayId: raid.dayId,
     bossId: raid.bossId,
-    seed: raid.seed,
-    rulesVersion: raid.rulesVersion,
-    maxDamagePerRun: raid.maxDamagePerRun,
-    loadoutSymbolIds: loadout,
-    sharedHpAtStart: raid.currentHp,
+    currentHp: raid.currentHp,
+    currentShield: raid.currentShield,
+    startHand: player.startHand,
+    bonusHand: player.bonusHand,
   };
 }
 
-export async function checkIn(runId: string): Promise<CheckInResponse> {
-  const userId = context.userId;
-  if (!userId) {
-    throw new RaidError('unauthenticated', 'Sign in required');
-  }
-  const run = await readRun(runId);
-  if (!run || run.userId !== userId) {
-    throw new RaidError('run-not-found', 'Run not found or not yours');
-  }
-  if (run.status !== 'started') {
-    throw new RaidError('run-finished', 'Run already finished');
-  }
-
-  const streakKey = keys.dayStreak(userId, run.dayId);
-  const alreadyCheckedIn = await redis.get(streakKey);
-  if (alreadyCheckedIn) {
-    return {
-      runId,
-      status: 'already-checked-in',
-      streak: parseInt(alreadyCheckedIn, 10),
-      unlockedSymbolId: null,
-    };
-  }
-
-  const player = await readPlayer(userId);
-  const newStreak = player.streak + 1;
-  player.streak = newStreak;
-  const rewardIndex = Math.min(newStreak - 1, STREAK_REWARDS.length - 1);
-  const unlockedSymbolId = STREAK_REWARDS[rewardIndex];
-  if (unlockedSymbolId && !player.unlockedSymbolIds.includes(unlockedSymbolId)) {
-    player.unlockedSymbolIds.push(unlockedSymbolId);
-  }
-  await writePlayer(userId, player);
-  await redis.set(streakKey, String(newStreak));
-
-  run.checkedIn = true;
-  await writeRun(run);
-
-  return { runId, status: 'checked-in', streak: newStreak, unlockedSymbolId: unlockedSymbolId ?? null };
-}
-
-export async function finishRun(
-  runId: string,
-  damage: number,
-  turns: number,
-  outcome: 'win' | 'loss',
-): Promise<RunFinishResponse> {
+export async function finishRun(body: RunFinishRequest): Promise<RunFinishResponse> {
   const userId = context.userId;
   const username = context.username;
   if (!userId || !username) {
     throw new RaidError('unauthenticated', 'Sign in required');
   }
 
-  const run = await readRun(runId);
+  const run = await readRun(body.runId);
   if (!run || run.userId !== userId) {
     throw new RaidError('run-not-found', 'Run not found or not yours');
   }
   if (run.status === 'finished') {
     const raid = await readRaid(run.raidId);
     return {
-      runId,
-      raidId: run.raidId,
+      runId: body.runId,
       status: 'duplicate',
-      damageCounted: run.damageCounted,
-      sharedHp: raid?.currentHp ?? 0,
-      killingBlow: run.killingBlow,
-      defeatEvent: null,
+      bestDamage: run.finalDamage,
+      currentHp: raid?.currentHp ?? 0,
+      currentShield: raid?.currentShield ?? 0,
     };
   }
 
+  const damage = body.damage;
   if (!Number.isFinite(damage) || damage < 0) {
     throw new RaidError('invalid-damage', 'Damage must be a non-negative finite number');
   }
@@ -334,155 +248,151 @@ export async function finishRun(
   if (!raid) {
     throw new RaidError('raid-missing', 'Raid not found');
   }
-
   if (raid.status !== 'active') {
     run.status = 'finished';
-    run.damage = damage;
-    run.turns = turns;
-    run.outcome = outcome;
-    run.damageCounted = 0;
+    run.finalDamage = damage;
+    run.outcome = body.outcome;
     await writeRun(run);
     return {
-      runId,
-      raidId: run.raidId,
+      runId: body.runId,
       status: 'raid-closed',
-      damageCounted: 0,
-      sharedHp: raid.currentHp,
-      killingBlow: false,
-      defeatEvent: null,
+      bestDamage: 0,
+      currentHp: raid.currentHp,
+      currentShield: raid.currentShield,
     };
   }
 
-  const damageCounted = Math.min(damage, run.maxDamagePerRun, raid.currentHp);
-  const newHp = Math.max(0, raid.currentHp - damageCounted);
-  const killingBlow = newHp === 0 && raid.currentHp > 0;
+  // Keep the player's best damage in the current window (replays can improve it).
+  const currentRaw = await redis.hGet(keys.pending, userId);
+  const current = currentRaw
+    ? (JSON.parse(currentRaw) as { damage: number; username: string })
+    : null;
+  let bestDamage: number;
+  if (!current || damage > current.damage) {
+    bestDamage = damage;
+    await redis.hSet(keys.pending, { [userId]: JSON.stringify({ damage, username }) });
+  } else {
+    bestDamage = current.damage;
+  }
 
-  raid.currentHp = newHp;
+  // Streak: consecutive daily runs.
+  const player = await readPlayer(userId);
+  const today = utcDayId(new Date());
+  const yesterday = utcDayId(new Date(Date.now() - MS_PER_DAY));
+  if (player.lastRunDay !== today) {
+    player.streak = player.lastRunDay === yesterday ? player.streak + 1 : 1;
+    player.lastRunDay = today;
+  }
+  player.totalDamage += damage;
+  player.startHand = body.startHand;
+  player.bonusHand = body.bonusHand;
+  await writePlayer(userId, player);
+
+  run.status = 'finished';
+  run.finalDamage = damage;
+  run.outcome = body.outcome;
+  run.startHand = body.startHand;
+  run.bonusHand = body.bonusHand;
+  await writeRun(run);
+
+  return {
+    runId: body.runId,
+    status: 'recorded',
+    bestDamage,
+    currentHp: raid.currentHp,
+    currentShield: raid.currentShield,
+  };
+}
+
+// Hourly scheduler job: sum every player's best damage in the window, apply it
+// to the boss (shield first, then HP), announce a kill, and post the top-5
+// comment. Skips entirely if no damage was recorded.
+export async function applyPendingDamage(): Promise<{ applied: boolean }> {
+  const pendingRaw = await redis.hGetAll(keys.pending);
+  const entries = Object.entries(pendingRaw).map(([userId, raw]) => {
+    const parsed = JSON.parse(raw) as { damage: number; username: string };
+    return { userId, damage: parsed.damage, username: parsed.username };
+  });
+  if (entries.length === 0) {
+    return { applied: false };
+  }
+
+  let raid: RaidSnapshot;
+  try {
+    raid = await getActiveRaid();
+  } catch {
+    return { applied: false };
+  }
+  if (raid.status !== 'active') {
+    await redis.del(keys.pending);
+    return { applied: false };
+  }
+
+  const totalDamage = entries.reduce((sum, e) => sum + e.damage, 0);
+  const shieldAbsorb = Math.min(totalDamage, raid.currentShield);
+  raid.currentShield -= shieldAbsorb;
+  const hpDamage = totalDamage - shieldAbsorb;
+  raid.currentHp = Math.max(0, raid.currentHp - hpDamage);
+  raid.lastAppliedAt = new Date().toISOString();
+
   let defeatEvent: BossDefeatedEvent | null = null;
-
-  if (killingBlow) {
+  if (raid.currentHp <= 0) {
     raid.status = 'defeated';
-    await writeRaid(raid);
-
     const nextSeq = await nextRaidSequence();
-    const nextRaid = buildRaidSnapshot(raid.postId, nextSeq);
+    const nextRaid = buildRaidSnapshot(raid.postId, raid.subredditName, nextSeq);
     await persistNewRaid(nextRaid);
-
     defeatEvent = {
-      eventId: `evt_${runId}`,
+      eventId: `evt_${Date.now()}`,
       raidId: raid.raidId,
       bossId: raid.bossId,
-      killerUsername: username,
-      killerDamage: damageCounted,
       nextRaidId: nextRaid.raidId,
       nextBossId: nextRaid.bossId,
       defeatedAt: new Date().toISOString(),
     };
     await redis.set(keys.latestDefeat, JSON.stringify(defeatEvent));
-  } else {
-    await writeRaid(raid);
+  }
+  await writeRaid(raid);
+
+  // Top-5 recognition comment.
+  const top5 = entries.sort((a, b) => b.damage - a.damage).slice(0, TOP_N);
+  const lines = top5.map((e, i) => `${i + 1}. u/${e.username} — ${e.damage} dmg`);
+  try {
+    await reddit.submitComment({
+      id: raid.postId as `t3_${string}`,
+      text: `Top damage dealers this hour:\n\n${lines.join('\n')}`,
+      runAs: 'APP',
+    });
+  } catch (err) {
+    console.error('[applyPendingDamage] comment failed:', err);
   }
 
-  const player = await readPlayer(userId);
-  player.totalDamage += damageCounted;
-  player.contributedToday = true;
-  await writePlayer(userId, player);
+  // Custom flair for the top contributors.
+  if (raid.subredditName) {
+    for (const [i, entry] of top5.entries()) {
+      try {
+        await reddit.setUserFlair({
+          subredditName: raid.subredditName,
+          username: entry.username,
+          text: `Top ${i + 1}`,
+        });
+      } catch (err) {
+        console.error(`[applyPendingDamage] flair failed for ${entry.username}:`, err);
+      }
+    }
+  }
 
-  run.status = 'finished';
-  run.damage = damage;
-  run.turns = turns;
-  run.outcome = outcome;
-  run.damageCounted = damageCounted;
-  run.killingBlow = killingBlow;
-  await writeRun(run);
+  await redis.del(keys.pending);
 
   if (defeatEvent) {
     await realtime.send(REALTIME_CHANNEL, defeatEvent);
   }
 
-  return {
-    runId,
-    raidId: run.raidId,
-    status: 'counted',
-    damageCounted,
-    sharedHp: newHp,
-    killingBlow,
-    defeatEvent,
-  };
+  return { applied: true };
 }
 
-export async function shareRun(runId: string): Promise<ShareRunResponse> {
-  const userId = context.userId;
-  if (!userId) {
-    throw new RaidError('unauthenticated', 'Sign in required');
-  }
-  const run = await readRun(runId);
-  if (!run || run.userId !== userId) {
-    throw new RaidError('run-not-found', 'Run not found or not yours');
-  }
-  if (run.status !== 'finished') {
-    throw new RaidError('run-not-finished', 'Finish the run before sharing');
-  }
-  if (run.commentId) {
-    return { runId, status: 'already-shared', commentId: run.commentId };
-  }
-
-  const comment = await reddit.submitComment({
-    id: run.postId as `t3_${string}`,
-    text: `I dealt ${run.damageCounted} damage to ${run.bossId} in ${run.turns} turns!`,
-    runAs: 'USER',
-  });
-
-  run.commentId = comment.id;
-  await writeRun(run);
-  return { runId, status: 'shared', commentId: comment.id };
-}
-
-export async function claimCarryover(symbolId: string): Promise<CarryoverClaimResponse> {
-  const userId = context.userId;
-  if (!userId) {
-    throw new RaidError('unauthenticated', 'Sign in required');
-  }
-  const player = await readPlayer(userId);
-  if (!player.carryoverEligible) {
-    throw new RaidError('not-eligible', 'You are not eligible for a carryover reward');
-  }
-  if (player.carryoverClaimed) {
-    return { status: 'already-claimed', symbolId: player.carryoverSymbolId ?? symbolId };
-  }
-  if (!player.unlockedSymbolIds.includes(symbolId) && !BASE_LOADOUT.includes(symbolId)) {
-    throw new RaidError('invalid-symbol', 'That symbol is not in your collection');
-  }
-  player.carryoverSymbolId = symbolId;
-  player.carryoverClaimed = true;
-  await writePlayer(userId, player);
-  return { status: 'claimed', symbolId };
-}
-
-export async function syncFlair(): Promise<FlairSyncResponse> {
-  const userId = context.userId;
-  const username = context.username;
-  const subredditName = context.subredditName;
-  if (!userId || !username || !subredditName) {
-    throw new RaidError('unauthenticated', 'Sign in required');
-  }
-  const player = await readPlayer(userId);
-  const tier = `streak_${player.streak}`;
-  player.flairTier = tier;
-  await writePlayer(userId, player);
-
-  await reddit.setUserFlair({
-    subredditName,
-    username,
-    text: `${player.streak} day streak`,
-  });
-
-  return { status: 'synced', tier };
-}
-
-export async function createInitialRaid(postId: string): Promise<RaidSnapshot> {
+export async function createInitialRaid(postId: string, subredditName: string): Promise<RaidSnapshot> {
   const seq = await nextRaidSequence();
-  const snapshot = buildRaidSnapshot(postId, seq);
+  const snapshot = buildRaidSnapshot(postId, subredditName, seq);
   await persistNewRaid(snapshot);
   return snapshot;
 }

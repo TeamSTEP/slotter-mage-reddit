@@ -7,8 +7,35 @@ type SplashState =
   | { status: 'ready'; init: InitResponse }
   | { status: 'error'; message: string };
 
+function formatCountdown(ms: number): string {
+  if (ms <= 0) return 'applying…';
+  const totalSeconds = Math.floor(ms / 1000);
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m ${s}s`;
+}
+
+const Bar = ({ label, current, max }: { label: string; current: number; max: number }) => {
+  const pct = max > 0 ? Math.max(0, Math.min(100, (current / max) * 100)) : 0;
+  return (
+    <div className="w-full space-y-1">
+      <div className="flex justify-between text-xs text-gray-400">
+        <span>{label}</span>
+        <span>
+          {current} / {max}
+        </span>
+      </div>
+      <div className="w-full h-2 bg-gray-700 rounded-full overflow-hidden">
+        <div className="h-full bg-red-500 rounded-full transition-all" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+};
+
 export const SplashScreen = () => {
   const [state, setState] = useState<SplashState>({ status: 'loading' });
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let cancelled = false;
@@ -34,8 +61,14 @@ export const SplashScreen = () => {
     };
   }, []);
 
+  // Tick once a second to keep the damage-application countdown live.
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
   const init = state.status === 'ready' ? state.init : null;
-  const hpPct = init ? (init.raid.currentHp / init.raid.maxHp) * 100 : 100;
+  const remainingMs = init ? new Date(init.nextApplyAt).getTime() - now : 0;
 
   return (
     <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-gray-950 text-white p-4">
@@ -46,16 +79,12 @@ export const SplashScreen = () => {
       )}
 
       {init && (
-        <div className="w-full max-w-xs space-y-2 text-center">
+        <div className="w-full max-w-xs space-y-3 text-center">
           <p className="text-lg font-mono text-red-400">{init.raid.bossId}</p>
-          <div className="w-full h-3 bg-gray-700 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-red-500 rounded-full transition-all"
-              style={{ width: `${hpPct}%` }}
-            />
-          </div>
+          <Bar label="HP" current={init.raid.currentHp} max={init.raid.initialHp} />
+          <Bar label="Shield" current={init.raid.currentShield} max={init.raid.initialShield} />
           <p className="text-xs text-gray-400">
-            {init.raid.currentHp} / {init.raid.maxHp} HP
+            Damage applies in: <span className="text-orange-300 font-mono">{formatCountdown(remainingMs)}</span>
           </p>
           {init.player && (
             <p className="text-xs text-gray-500">

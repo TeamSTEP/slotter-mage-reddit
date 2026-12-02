@@ -1,8 +1,7 @@
-import type { FirstSpinEvent, RunFinishedEvent } from '../shared/api';
+import type { RunFinishedEvent } from '../shared/api';
 
 export type BridgeHandlers = {
   onReady: () => void;
-  onFirstSpin: (payload: FirstSpinEvent) => void;
   onRunFinished: (payload: RunFinishedEvent) => void;
 };
 
@@ -33,9 +32,6 @@ function dispatch(eventName: string, jsonPayload: string): void {
   switch (eventName) {
     case 'ready':
       handlers.onReady();
-      break;
-    case 'firstSpin':
-      handlers.onFirstSpin(payload as FirstSpinEvent);
       break;
     case 'runFinished':
       handlers.onRunFinished(payload as RunFinishedEvent);

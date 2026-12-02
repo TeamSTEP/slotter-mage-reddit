@@ -44,6 +44,14 @@
   "triggers": {
     "onAppInstall": "/internal/triggers/on-app-install"
   },
+  "scheduler": {
+    "tasks": {
+      "apply-damage": {
+        "endpoint": "/internal/scheduler/apply-damage",
+        "cron": "0 * * * *"
+      }
+    }
+  },
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build"

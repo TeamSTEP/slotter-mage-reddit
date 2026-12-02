@@ -7,8 +7,6 @@ export type BossDefeatedEvent = {
   eventId: string;
   raidId: string;
   bossId: string;
-  killerUsername: string;
-  killerDamage: number;
   nextRaidId: string;
   nextBossId: string;
   defeatedAt: string;
@@ -16,103 +14,76 @@ export type BossDefeatedEvent = {
 
 export type RaidSnapshot = {
   raidId: string;
-  dayId: string;
   bossId: string;
-  seed: number;
-  status: 'active' | 'defeated' | 'expired';
-  maxHp: number;
+  // Live state, updated hourly by the scheduler. No hardcoded max: the
+  // game declares the initial values and the server tracks the rest.
   currentHp: number;
+  currentShield: number;
+  initialHp: number;
+  initialShield: number;
+  status: 'active' | 'defeated';
   postId: string;
-  deadlineAt: string;
-  dayResetAt: string;
-  rulesVersion: number;
-  maxDamagePerRun: number;
+  subredditName: string;
+  lastAppliedAt: string;
+  seeded: boolean;
 };
 
-export type PlayerProgress = {
+export type PlayerState = {
   streak: number;
-  contributedToday: boolean;
+  lastRunDay: string | null;
+  startHand: string[];
+  bonusHand: string[];
   totalDamage: number;
-  unlockedSymbolIds: string[];
-  carryoverSymbolId: string | null;
-  carryoverEligible: boolean;
-  carryoverClaimed: boolean;
-  flairTier: string | null;
 };
 
 export type InitResponse = {
   raid: RaidSnapshot;
-  player: PlayerProgress | null;
+  player: PlayerState | null;
   latestDefeat: BossDefeatedEvent | null;
   realtimeChannel: string;
+  nextApplyAt: string;
 };
 
-export type RunConfig = {
+export type RunStartRequest = {
+  // The game declares the boss's initial HP/shield; the server uses these
+  // to seed a fresh raid. Ignored once the raid is already seeded.
+  maxHp?: number;
+  maxShield?: number;
+};
+
+export type RunStartResponse = {
   runId: string;
   raidId: string;
-  dayId: string;
   bossId: string;
-  seed: number;
-  rulesVersion: number;
-  maxDamagePerRun: number;
-  loadoutSymbolIds: string[];
-  sharedHpAtStart: number;
+  currentHp: number;
+  currentShield: number;
+  startHand: string[];
+  bonusHand: string[];
 };
 
-export type RunStartResponse = RunConfig;
-
-export type CheckInResponse = {
-  runId: string;
-  status: 'checked-in' | 'already-checked-in';
-  streak: number;
-  unlockedSymbolId: string | null;
-};
+export type RunOutcome = 'player-dead' | 'enemy-dead' | 'turn-limit';
 
 export type RunFinishRequest = {
   runId: string;
   damage: number;
-  turns: number;
-  outcome: 'win' | 'loss';
+  outcome: RunOutcome;
+  startHand: string[];
+  bonusHand: string[];
 };
 
 export type RunFinishResponse = {
   runId: string;
-  raidId: string;
-  status: 'counted' | 'already-counted' | 'duplicate' | 'raid-closed';
-  damageCounted: number;
-  sharedHp: number;
-  killingBlow: boolean;
-  defeatEvent: BossDefeatedEvent | null;
-};
-
-export type ShareRunResponse = {
-  runId: string;
-  status: 'shared' | 'already-shared';
-  commentId: string;
-};
-
-export type CarryoverClaimRequest = {
-  symbolId: string;
-};
-
-export type CarryoverClaimResponse = {
-  status: 'claimed' | 'already-claimed';
-  symbolId: string;
-};
-
-export type FlairSyncResponse = {
-  status: 'synced';
-  tier: string;
+  status: 'recorded' | 'duplicate' | 'raid-closed';
+  bestDamage: number;
+  currentHp: number;
+  currentShield: number;
 };
 
 // Unity -> host events (carried over window.devvitBridge.send).
-export type FirstSpinEvent = {
-  runId: string;
-};
-
 export type RunFinishedEvent = {
   runId: string;
   damage: number;
-  turns: number;
-  outcome: 'win' | 'loss';
+  outcome: RunOutcome;
+  startHand: string[];
+  bonusHand: string[];
 };

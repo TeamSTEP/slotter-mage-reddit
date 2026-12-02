@@ -2,7 +2,8 @@ import { createDevvitTest } from '@devvit/test/server/vitest';
 import { expect } from 'vitest';
 import { runWithContext } from '@devvit/web/server';
 import type { Context } from '@devvit/web/server';
-import { createInitialRaid, startRun, checkIn, finishRun, getInit } from './raid';
+import type { RunOutcome } from '../../shared/api';
+import { createInitialRaid, startRun, finishRun, getInit, applyPendingDamage } from './raid';
 
 const test = createDevvitTest();
 
@@ -18,201 +19,217 @@ function makeContext(overrides: Partial<Context> = {}): Context {
   } as Context;
 }
 
-test('creates an initial raid with correct defaults', async () => {
+function finish(
+  runId: string,
+  damage: number,
+  outcome: RunOutcome = 'enemy-dead',
+  startHand: string[] = [],
+  bonusHand: string[] = [],
+) {
+  return finishRun({ runId, damage, outcome, startHand, bonusHand });
+}
+
+test('creates an initial raid with unseeded defaults', async () => {
   await runWithContext(makeContext(), async () => {
-    const raid = await createInitialRaid('t3_testpost');
+    const raid = await createInitialRaid('t3_testpost', 'testsub');
     expect(raid.raidId).toBe('raid_1');
     expect(raid.bossId).toBe('ember_wyrm');
-    expect(raid.maxHp).toBe(5000);
     expect(raid.currentHp).toBe(5000);
+    expect(raid.currentShield).toBe(1000);
+    expect(raid.initialHp).toBe(5000);
+    expect(raid.initialShield).toBe(1000);
     expect(raid.status).toBe('active');
     expect(raid.postId).toBe('t3_testpost');
-    expect(raid.rulesVersion).toBe(1);
-    expect(raid.maxDamagePerRun).toBe(500);
+    expect(raid.subredditName).toBe('testsub');
+    expect(raid.seeded).toBe(false);
   });
 });
 
-test('getInit returns the active raid and player progress', async () => {
+test('getInit returns the active raid, player state, and next apply time', async () => {
   await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
+    await createInitialRaid('t3_testpost', 'testsub');
     const init = await getInit();
     expect(init.raid.raidId).toBe('raid_1');
     expect(init.raid.bossId).toBe('ember_wyrm');
     expect(init.player).not.toBeNull();
     expect(init.player!.streak).toBe(0);
-    expect(init.player!.totalDamage).toBe(0);
+    expect(init.player!.startHand).toEqual([]);
+    expect(init.player!.bonusHand).toEqual([]);
     expect(init.latestDefeat).toBeNull();
     expect(init.realtimeChannel).toBe('raid_updates');
+    expect(init.nextApplyAt).toBeTruthy();
   });
 });
 
-test('startRun creates a run with seeded config and loadout', async () => {
+test('startRun returns a run with boss state and injected hands', async () => {
   await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
+    await createInitialRaid('t3_testpost', 'testsub');
     const run = await startRun();
     expect(run.runId).toBeTruthy();
     expect(run.raidId).toBe('raid_1');
     expect(run.bossId).toBe('ember_wyrm');
-    expect(run.seed).toBeGreaterThan(0);
-    expect(run.rulesVersion).toBe(1);
-    expect(run.maxDamagePerRun).toBe(500);
-    expect(run.loadoutSymbolIds).toContain('symbol_fire');
-    expect(run.sharedHpAtStart).toBe(5000);
+    expect(run.currentHp).toBe(5000);
+    expect(run.currentShield).toBe(1000);
+    expect(run.startHand).toEqual([]);
+    expect(run.bonusHand).toEqual([]);
   });
 });
 
-test('checkIn increments streak and grants reward on first spin', async () => {
+test('startRun seeds a fresh raid with the game-declared boss values', async () => {
   await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    const run = await startRun();
-    const result = await checkIn(run.runId);
-    expect(result.status).toBe('checked-in');
-    expect(result.streak).toBe(1);
-    expect(result.unlockedSymbolId).toBe('symbol_thorn');
-  });
-});
-
-test('checkIn is idempotent for the same day', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    const run = await startRun();
-    await checkIn(run.runId);
-    const run2 = await startRun();
-    const result = await checkIn(run2.runId);
-    expect(result.status).toBe('already-checked-in');
-    expect(result.streak).toBe(1);
-    expect(result.unlockedSymbolId).toBeNull();
-  });
-});
-
-test('finishRun applies damage and updates shared HP', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    const run = await startRun();
-    const result = await finishRun(run.runId, 200, 5, 'win');
-    expect(result.status).toBe('counted');
-    expect(result.damageCounted).toBe(200);
-    expect(result.sharedHp).toBe(4800);
-    expect(result.killingBlow).toBe(false);
-  });
-});
-
-test('finishRun is idempotent (duplicate finish returns same result)', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    const run = await startRun();
-    await finishRun(run.runId, 200, 5, 'win');
-    const result = await finishRun(run.runId, 200, 5, 'win');
-    expect(result.status).toBe('duplicate');
-    expect(result.damageCounted).toBe(200);
-  });
-});
-
-test('finishRun clamps damage to the per-run cap', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    const run = await startRun();
-    const result = await finishRun(run.runId, 600, 5, 'win');
-    expect(result.status).toBe('counted');
-    expect(result.damageCounted).toBe(500);
-    expect(result.sharedHp).toBe(4500);
-  });
-});
-
-test('killing blow closes the raid, creates the next one, and emits realtime event', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    // Drain 4500 HP with 9 players at 500 each
-    for (let i = 0; i < 9; i++) {
-      await runWithContext(
-        makeContext({ userId: `t2_player${i}`, username: `player${i}` }),
-        async () => {
-          const r = await startRun();
-          await finishRun(r.runId, 500, 5, 'win');
-        },
-      );
-    }
-    // 10th player lands the killing blow
-    const run = await startRun();
-    const result = await finishRun(run.runId, 500, 3, 'win');
-    expect(result.status).toBe('counted');
-    expect(result.killingBlow).toBe(true);
-    expect(result.sharedHp).toBe(0);
-    expect(result.defeatEvent).not.toBeNull();
-    expect(result.defeatEvent!.killerUsername).toBe('testuser');
-    expect(result.defeatEvent!.bossId).toBe('ember_wyrm');
-    expect(result.defeatEvent!.nextBossId).toBe('frost_hydra');
-
-    // Verify the next raid is active
+    await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun({ maxHp: 120, maxShield: 40 });
+    expect(run.currentHp).toBe(120);
+    expect(run.currentShield).toBe(40);
     const init = await getInit();
-    expect(init.raid.bossId).toBe('frost_hydra');
-    expect(init.raid.currentHp).toBe(5000);
-    expect(init.raid.status).toBe('active');
-    expect(init.latestDefeat).not.toBeNull();
-    expect(init.latestDefeat!.killerUsername).toBe('testuser');
+    expect(init.raid.initialHp).toBe(120);
+    expect(init.raid.initialShield).toBe(40);
+    expect(init.raid.seeded).toBe(true);
   });
 });
 
-test('finishing a run on a closed raid returns raid-closed', async () => {
-  // Start a run before the boss dies
-  const lateRunId = await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    const lateRun = await startRun();
-    // Kill the boss with 10 other players
-    for (let i = 0; i < 10; i++) {
-      await runWithContext(
-        makeContext({ userId: `t2_killer${i}`, username: `killer${i}` }),
-        async () => {
-          const r = await startRun();
-          await finishRun(r.runId, 500, 5, 'win');
-        },
-      );
-    }
-    return lateRun.runId;
-  });
-
-  // Now finish the late run; the original raid is already defeated
+test('finishRun records damage and keeps the best per player in the window', async () => {
   await runWithContext(makeContext(), async () => {
-    const result = await finishRun(lateRunId, 100, 3, 'win');
-    expect(result.status).toBe('raid-closed');
-    expect(result.damageCounted).toBe(0);
-  });
-});
-
-test('multiple players can contribute to the same raid', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
+    await createInitialRaid('t3_testpost', 'testsub');
     const run1 = await startRun();
-    await finishRun(run1.runId, 200, 5, 'win');
-  });
+    const r1 = await finish(run1.runId, 200);
+    expect(r1.status).toBe('recorded');
+    expect(r1.bestDamage).toBe(200);
 
+    // Same player replays with a lower score; best is still 200.
+    const run2 = await startRun();
+    const r2 = await finish(run2.runId, 100);
+    expect(r2.bestDamage).toBe(200);
+  });
+});
+
+test('finishRun is idempotent (duplicate returns recorded result)', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun();
+    await finish(run.runId, 200);
+    const result = await finish(run.runId, 999);
+    expect(result.status).toBe('duplicate');
+    expect(result.bestDamage).toBe(200);
+  });
+});
+
+test('finishRun updates streak on the first run of a day', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun();
+    await finish(run.runId, 100);
+    let init = await getInit();
+    expect(init.player!.streak).toBe(1);
+
+    // Second run the same day does not increment the streak.
+    const run2 = await startRun();
+    await finish(run2.runId, 100);
+    init = await getInit();
+    expect(init.player!.streak).toBe(1);
+  });
+});
+
+test('finishRun persists the game-emitted hands', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun();
+    await finish(run.runId, 100, 'enemy-dead', ['symbol_fire', 'symbol_leaf'], ['symbol_thorn']);
+    const init = await getInit();
+    expect(init.player!.startHand).toEqual(['symbol_fire', 'symbol_leaf']);
+    expect(init.player!.bonusHand).toEqual(['symbol_thorn']);
+  });
+});
+
+test('applyPendingDamage skips when there is no pending damage', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const result = await applyPendingDamage();
+    expect(result.applied).toBe(false);
+  });
+});
+
+test('applyPendingDamage applies damage to shield first, then HP', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    // Seed to a known state.
+    await startRun({ maxHp: 5000, maxShield: 1000 });
+    const run = await startRun();
+    await finish(run.runId, 300);
+
+    const result = await applyPendingDamage();
+    expect(result.applied).toBe(true);
+
+    const init = await getInit();
+    // 300 damage absorbed by the 1000 shield; HP untouched.
+    expect(init.raid.currentShield).toBe(700);
+    expect(init.raid.currentHp).toBe(5000);
+  });
+});
+
+test('applyPendingDamage spills past shield into HP', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    await startRun({ maxHp: 5000, maxShield: 1000 });
+    const run = await startRun();
+    await finish(run.runId, 1500);
+
+    await applyPendingDamage();
+
+    const init = await getInit();
+    // 1000 to shield, 500 to HP.
+    expect(init.raid.currentShield).toBe(0);
+    expect(init.raid.currentHp).toBe(4500);
+  });
+});
+
+test('applyPendingDamage sums all players and defeats the boss, then rotates', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    await startRun({ maxHp: 5000, maxShield: 1000 });
+    const run = await startRun();
+    await finish(run.runId, 7000, 'enemy-dead');
+
+    const result = await applyPendingDamage();
+    expect(result.applied).toBe(true);
+
+    const init = await getInit();
+    // Boss defeated and rotated to the next boss with a fresh (unseeded) raid.
+    expect(init.raid.bossId).toBe('frost_hydra');
+    expect(init.raid.seeded).toBe(false);
+    expect(init.latestDefeat).not.toBeNull();
+    expect(init.latestDefeat!.bossId).toBe('ember_wyrm');
+    expect(init.latestDefeat!.nextBossId).toBe('frost_hydra');
+  });
+});
+
+test('multiple players each contribute their best damage', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    await startRun({ maxHp: 5000, maxShield: 1000 });
+    const run1 = await startRun();
+    await finish(run1.runId, 200);
+  });
   await runWithContext(makeContext({ userId: 't2_player2', username: 'player2' }), async () => {
     const run2 = await startRun();
-    const result = await finishRun(run2.runId, 300, 4, 'win');
-    expect(result.sharedHp).toBe(4500);
-    expect(result.damageCounted).toBe(300);
+    await finish(run2.runId, 300);
   });
-});
 
-test('streak rewards accumulate across multiple days', async () => {
   await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost');
-    const run1 = await startRun();
-    await checkIn(run1.runId);
+    await applyPendingDamage();
     const init = await getInit();
-    expect(init.player!.streak).toBe(1);
-    expect(init.player!.unlockedSymbolIds).toContain('symbol_thorn');
+    // 200 + 300 = 500 damage, all absorbed by the 1000 shield.
+    expect(init.raid.currentShield).toBe(500);
+    expect(init.raid.currentHp).toBe(5000);
   });
 });
 
 test('getInit lazily creates a raid when none exists but there is a post', async () => {
   await runWithContext(makeContext(), async () => {
-    // No createInitialRaid call; getInit should self-heal using context.postId.
     const init = await getInit();
     expect(init.raid.raidId).toBe('raid_1');
     expect(init.raid.bossId).toBe('ember_wyrm');
     expect(init.raid.postId).toBe('t3_testpost');
-    expect(init.raid.currentHp).toBe(5000);
   });
 });
 

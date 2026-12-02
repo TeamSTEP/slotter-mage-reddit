@@ -9,7 +9,7 @@ export const menu = new Hono();
 menu.post('/post-create', async (c) => {
   try {
     const post = await createPost();
-    await createInitialRaid(post.id);
+    await createInitialRaid(post.id, context.subredditName ?? '');
 
     return c.json<UiResponse>(
       {
