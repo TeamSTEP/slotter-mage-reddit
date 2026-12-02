@@ -46,20 +46,26 @@ test('creates an initial raid with unseeded defaults', async () => {
   });
 });
 
-test('getInit returns the active raid, player state, and next apply time', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost', 'testsub');
-    const init = await getInit();
-    expect(init.raid.raidId).toBe('raid_1');
-    expect(init.raid.bossId).toBe('ember_wyrm');
-    expect(init.player).not.toBeNull();
-    expect(init.player!.streak).toBe(0);
-    expect(init.player!.startHand).toEqual([]);
-    expect(init.player!.bonusHand).toEqual([]);
-    expect(init.latestDefeat).toBeNull();
-    expect(init.realtimeChannel).toBe('raid_updates');
-    expect(init.nextApplyAt).toBeTruthy();
-  });
+test('getInit returns the active raid, player state, profile info, maxTurns, and next apply time', async () => {
+  await runWithContext(
+    makeContext({ snoovatar: 'https://i.redd.it/snoovatar/avatars/test.png' }),
+    async () => {
+      await createInitialRaid('t3_testpost', 'testsub');
+      const init = await getInit();
+      expect(init.raid.raidId).toBe('raid_1');
+      expect(init.raid.bossId).toBe('ember_wyrm');
+      expect(init.player).not.toBeNull();
+      expect(init.player!.streak).toBe(0);
+      expect(init.player!.startHand).toEqual([]);
+      expect(init.player!.bonusHand).toEqual([]);
+      expect(init.username).toBe('testuser');
+      expect(init.snoovatar).toBe('https://i.redd.it/snoovatar/avatars/test.png');
+      expect(init.maxTurns).toBe(15);
+      expect(init.latestDefeat).toBeNull();
+      expect(init.realtimeChannel).toBe('raid_updates');
+      expect(init.nextApplyAt).toBeTruthy();
+    },
+  );
 });
 
 test('startRun returns a run with boss state and injected hands', async () => {

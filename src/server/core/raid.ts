@@ -180,6 +180,15 @@ async function getOrCreateActiveRaid(): Promise<RaidSnapshot> {
 export async function getInit(): Promise<InitResponse> {
   const raid = await getOrCreateActiveRaid();
   const userId = context.userId;
+  const username = context.username ?? '';
+  let snoovatar: string | null = context.snoovatar || null;
+  if (!snoovatar && username) {
+    try {
+      snoovatar = (await reddit.getSnoovatarUrl(username)) || null;
+    } catch {
+      snoovatar = null;
+    }
+  }
   const player = userId ? await readPlayer(userId) : null;
   const latestDefeatRaw = await redis.get(keys.latestDefeat);
   const latestDefeat = latestDefeatRaw
@@ -197,6 +206,9 @@ export async function getInit(): Promise<InitResponse> {
   return {
     raid,
     player,
+    username,
+    snoovatar,
+    maxTurns: MAX_TURNS,
     latestDefeat,
     realtimeChannel: REALTIME_CHANNEL,
     nextApplyAt: nextWindowBoundary(new Date()).toISOString(),

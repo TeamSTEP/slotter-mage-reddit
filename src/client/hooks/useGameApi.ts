@@ -3,6 +3,7 @@ import { connectRealtime } from '@devvit/web/client';
 import type {
   BossDefeatedEvent,
   InitResponse,
+  PlayerProfilePayload,
   ReadyEvent,
   RunFinishedEvent,
   RunFinishResponse,
@@ -42,6 +43,8 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
  */
 export function useGameApi(sendMessage: (method: string, json: string) => void) {
   const [state, setState] = useState<GameState>({ init: null, toast: null, error: null });
+  const [readyPayload, setReadyPayload] = useState<ReadyEvent | null>(null);
+  const runStartedRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenEventsRef = useRef(new Set<string>());
 
@@ -65,17 +68,26 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
     }
   }, []);
 
-  const startRun = useCallback(async (payload?: ReadyEvent) => {
-    try {
-      const run = await apiFetch<RunStartResponse>('/runs/start', {
-        method: 'POST',
-        body: JSON.stringify(payload ?? {}),
-      });
-      sendMessage('BeginRun', JSON.stringify(run));
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to start run');
-    }
-  }, [sendMessage, showToast]);
+  const startRun = useCallback(
+    async (payload: ReadyEvent, init: InitResponse) => {
+      const profile: PlayerProfilePayload = {
+        username: init.username,
+        snoovatar: init.snoovatar || new URL('/snoo.png', window.location.origin).href,
+        maxTurns: init.maxTurns,
+      };
+      sendMessage('SetPlayerProfile', JSON.stringify(profile));
+      try {
+        const run = await apiFetch<RunStartResponse>('/runs/start', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        sendMessage('BeginRun', JSON.stringify(run));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to start run');
+      }
+    },
+    [sendMessage, showToast],
+  );
 
   const handleRunFinished = useCallback(
     async (payload: RunFinishedEvent) => {
@@ -95,10 +107,18 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
   // Route Unity's outbound events to the server, and the responses back to Unity.
   useEffect(() => {
     setBridgeHandlers({
-      onReady: (payload) => void startRun(payload),
+      onReady: (payload) => setReadyPayload(payload),
       onRunFinished: (payload) => void handleRunFinished(payload),
     });
-  }, [startRun, handleRunFinished]);
+  }, [handleRunFinished]);
+
+  // Wait for both /api/init and Unity's ready event so SetPlayerProfile (including
+  // the server-defined maxTurns) is always delivered before BeginRun.
+  useEffect(() => {
+    if (!state.init || !readyPayload || runStartedRef.current) return;
+    runStartedRef.current = true;
+    void startRun(readyPayload, state.init);
+  }, [state.init, readyPayload, startRun]);
 
   // Load the raid state once for the realtime channel and any HUD needs.
   useEffect(() => {

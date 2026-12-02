@@ -10,7 +10,8 @@
 				"select_engine_instance",
 				"rql-mutate",
 				"rql-query",
-				"tests-run"
+				"tests-run",
+				"script-read"
 			]
 		},
 		"time": {

@@ -44,6 +44,9 @@ export type DamageBoardEntry = {
 export type InitResponse = {
   raid: RaidSnapshot;
   player: PlayerState | null;
+  username: string;
+  snoovatar: string | null;
+  maxTurns: number;
   latestDefeat: BossDefeatedEvent | null;
   realtimeChannel: string;
   nextApplyAt: string;
@@ -51,6 +54,13 @@ export type InitResponse = {
     participants: number;
     top5: DamageBoardEntry[];
   };
+};
+
+// Host -> Unity payloads (carried over unityInstance.SendMessage).
+export type PlayerProfilePayload = {
+  username: string;
+  snoovatar: string;
+  maxTurns: number;
 };
 
 export type RunStartRequest = {
