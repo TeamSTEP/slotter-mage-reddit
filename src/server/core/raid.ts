@@ -13,9 +13,9 @@ import type {
 
 const MS_PER_DAY = 86_400_000;
 // Damage is aggregated over this window, then applied by the scheduler.
-// "Adjustable" — change this and the devvit.json cron together.
-const DAMAGE_WINDOW_MS = 60 * 60 * 1000;
-const TOP_N = 5;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const DAMAGE_WINDOW_MS = ONE_HOUR_MS;
+const TOP_RANKS = 5;
 // Fallback initial values, used only when the game has not yet seeded the boss.
 const DEFAULT_HP = 5000;
 const DEFAULT_SHIELD = 1000;
@@ -359,7 +359,7 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   await writeRaid(raid);
 
   // Top-5 recognition comment.
-  const top5 = entries.sort((a, b) => b.damage - a.damage).slice(0, TOP_N);
+  const top5 = entries.sort((a, b) => b.damage - a.damage).slice(0, TOP_RANKS);
   const lines = top5.map((e, i) => `${i + 1}. u/${e.username} — ${e.damage} dmg`);
   try {
     await reddit.submitComment({
