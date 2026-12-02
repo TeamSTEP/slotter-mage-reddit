@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { context, redis, realtime, reddit } from '@devvit/web/server';
 import type {
   BossDefeatedEvent,
@@ -47,11 +48,10 @@ type RunRecord = {
 const keys = {
   activeRaid: 'raid:active',
   raid: (id: string) => `raid:${id}`,
-  nextSeq: 'raid:seq',
   latestDefeat: 'raid:latestDefeat',
   run: (id: string) => `run:${id}`,
   player: (userId: string) => `player:${userId}`,
-  pending: 'damage:pending',
+  pending: (raidId: string) => `raid:${raidId}:pending`,
 };
 
 function utcDayId(now: Date): string {
@@ -79,7 +79,7 @@ function normalizeRaid(
     typeof v === 'number' && Number.isFinite(v) ? v : fallback;
   return {
     raidId: r.raidId ?? raidId,
-    bossId: r.bossId ?? 'ember_wyrm',
+    bossId: typeof r.bossId === 'string' ? r.bossId : '',
     currentHp: num(r.currentHp, DEFAULT_HP),
     currentShield: num(r.currentShield, DEFAULT_SHIELD),
     initialHp: num(r.initialHp, num(r.maxHp, DEFAULT_HP)),
@@ -122,19 +122,14 @@ async function writePlayer(userId: string, player: PlayerState): Promise<void> {
   await redis.set(keys.player(userId), JSON.stringify(player));
 }
 
-function bossIdForSequence(seq: number): string {
-  const bosses = ['ember_wyrm', 'frost_hydra', 'thorn_colossus', 'void_stalker'];
-  return bosses[(seq - 1) % bosses.length] ?? 'ember_wyrm';
+function generateRaidId(): string {
+  return `raid_${randomUUID()}`;
 }
 
-async function nextRaidSequence(): Promise<number> {
-  return redis.incrBy(keys.nextSeq, 1);
-}
-
-function buildRaidSnapshot(postId: string, subredditName: string, seq: number): RaidSnapshot {
+function buildRaidSnapshot(postId: string, subredditName: string, raidId: string): RaidSnapshot {
   return {
-    raidId: `raid_${seq}`,
-    bossId: bossIdForSequence(seq),
+    raidId,
+    bossId: '',
     currentHp: DEFAULT_HP,
     currentShield: DEFAULT_SHIELD,
     initialHp: DEFAULT_HP,
@@ -195,8 +190,8 @@ export async function getInit(): Promise<InitResponse> {
     ? (JSON.parse(latestDefeatRaw) as BossDefeatedEvent)
     : null;
 
-  // Current-window damage board: everyone who dealt damage, top 5 by HP damage.
-  const pendingRaw = await redis.hGetAll(keys.pending);
+  // Current-window damage board: everyone who dealt damage to this raid, top 5 by HP damage.
+  const pendingRaw = await redis.hGetAll(keys.pending(raid.raidId));
   const board = Object.entries(pendingRaw).map(([, raw]) => {
     const entry = JSON.parse(raw) as { damage: number; username: string };
     return { username: entry.username, damage: entry.damage };
@@ -228,18 +223,31 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
     throw new RaidError('raid-closed', 'This raid has ended');
   }
 
-  // The game declares the boss's initial HP/shield; seed a fresh raid once.
-  if (!raid.seeded && body.maxHp != null && body.maxHp > 0) {
+  // The game declares the boss's identity and initial HP/shield; seed a fresh raid once.
+  if (!raid.seeded && body.maxHp != null && Number.isFinite(body.maxHp) && body.maxHp > 0) {
+    const bossId = typeof body.bossId === 'string' ? body.bossId.trim() : '';
+    const maxShield =
+      body.maxShield != null && Number.isFinite(body.maxShield)
+        ? Math.max(0, body.maxShield)
+        : 0;
+    const startingShield =
+      body.startingShield != null && Number.isFinite(body.startingShield)
+        ? Math.min(maxShield, Math.max(0, body.startingShield))
+        : maxShield;
+
+    if (bossId) {
+      raid.bossId = bossId;
+    }
     raid.initialHp = body.maxHp;
     raid.currentHp = body.maxHp;
-    raid.initialShield = body.maxShield ?? 0;
-    raid.currentShield = body.maxShield ?? 0;
+    raid.initialShield = maxShield;
+    raid.currentShield = startingShield;
     raid.seeded = true;
     await writeRaid(raid);
   }
 
   const player = await readPlayer(userId);
-  const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const runId = `run_${randomUUID()}`;
   const run: RunRecord = {
     runId,
     raidId: raid.raidId,
@@ -255,7 +263,6 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
 
   return {
     runId,
-    raidId: raid.raidId,
     bossId: raid.bossId,
     currentHp: raid.currentHp,
     currentShield: raid.currentShield,
@@ -315,14 +322,15 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   }
 
   // Keep the player's best damage in the current window (replays can improve it).
-  const currentRaw = await redis.hGet(keys.pending, userId);
+  const pendingKey = keys.pending(raid.raidId);
+  const currentRaw = await redis.hGet(pendingKey, userId);
   const current = currentRaw
     ? (JSON.parse(currentRaw) as { damage: number; shieldDamage: number; username: string })
     : null;
   let bestDamage: number;
   if (!current || damage > current.damage) {
     bestDamage = damage;
-    await redis.hSet(keys.pending, {
+    await redis.hSet(pendingKey, {
       [userId]: JSON.stringify({ damage, shieldDamage, username }),
     });
   } else {
@@ -358,27 +366,30 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   };
 }
 
-// Hourly scheduler job: sum every player's best damage in the window, apply it
-// to the boss (shield first, then HP), announce a kill, and post the top-5
-// comment. Skips entirely if no damage was recorded.
+// Hourly scheduler job: sum every player's best damage in the window for the
+// active raid, apply HP and shield damage independently, announce a kill and
+// generate a fresh raid UID when defeated, and post the top-5 comment.
+// Skips entirely if no damage was recorded.
 export async function applyPendingDamage(): Promise<{ applied: boolean }> {
-  const pendingRaw = await redis.hGetAll(keys.pending);
-  const entries = Object.entries(pendingRaw).map(([userId, raw]) => {
-    const parsed = JSON.parse(raw) as { damage: number; shieldDamage: number; username: string };
-    return { userId, damage: parsed.damage, shieldDamage: parsed.shieldDamage, username: parsed.username };
-  });
-  if (entries.length === 0) {
-    return { applied: false };
-  }
-
   let raid: RaidSnapshot;
   try {
     raid = await getActiveRaid();
   } catch {
     return { applied: false };
   }
+
+  const pendingKey = keys.pending(raid.raidId);
   if (raid.status !== 'active') {
-    await redis.del(keys.pending);
+    await redis.del(pendingKey);
+    return { applied: false };
+  }
+
+  const pendingRaw = await redis.hGetAll(pendingKey);
+  const entries = Object.entries(pendingRaw).map(([userId, raw]) => {
+    const parsed = JSON.parse(raw) as { damage: number; shieldDamage: number; username: string };
+    return { userId, damage: parsed.damage, shieldDamage: parsed.shieldDamage, username: parsed.username };
+  });
+  if (entries.length === 0) {
     return { applied: false };
   }
 
@@ -391,15 +402,13 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   let defeatEvent: BossDefeatedEvent | null = null;
   if (raid.currentHp <= 0) {
     raid.status = 'defeated';
-    const nextSeq = await nextRaidSequence();
-    const nextRaid = buildRaidSnapshot(raid.postId, raid.subredditName, nextSeq);
+    const nextRaid = buildRaidSnapshot(raid.postId, raid.subredditName, generateRaidId());
     await persistNewRaid(nextRaid);
     defeatEvent = {
-      eventId: `evt_${Date.now()}`,
+      eventId: `evt_${randomUUID()}`,
       raidId: raid.raidId,
       bossId: raid.bossId,
       nextRaidId: nextRaid.raidId,
-      nextBossId: nextRaid.bossId,
       defeatedAt: new Date().toISOString(),
     };
     await redis.set(keys.latestDefeat, JSON.stringify(defeatEvent));
@@ -434,7 +443,7 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
     }
   }
 
-  await redis.del(keys.pending);
+  await redis.del(pendingKey);
 
   if (defeatEvent) {
     await realtime.send(REALTIME_CHANNEL, defeatEvent);
@@ -444,8 +453,7 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
 }
 
 export async function createInitialRaid(postId: string, subredditName: string): Promise<RaidSnapshot> {
-  const seq = await nextRaidSequence();
-  const snapshot = buildRaidSnapshot(postId, subredditName, seq);
+  const snapshot = buildRaidSnapshot(postId, subredditName, generateRaidId());
   await persistNewRaid(snapshot);
   return snapshot;
 }

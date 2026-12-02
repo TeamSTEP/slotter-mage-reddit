@@ -69,3 +69,41 @@ npm run launch   # deploy, then submit the app for Reddit's review
 | `npm run test:types` | Type-check |
 | `npm run test:unit` | Run unit tests |
 | `npm run lint` | Lint `src/` |
+
+## Unity ↔ Host Communication Contract
+
+The web client (`src/client`) and Unity WebGL build (`SlotterMage.Reddit`) communicate over two channels. All JSON payloads use **camelCase** keys (required by Unity's case-sensitive `JsonUtility`) and match the TypeScript types in `src/shared/api.ts`.
+
+### Target GameObject
+
+- **Target:** `DevvitBridge` (`UNITY_GAME_OBJECT` in `src/client/hooks/useUnity.ts`)
+
+### Unity → Host (`window.devvitBridge.send(eventName, jsonPayload)`)
+
+Invoked from Unity via `SlotterMageBridge.jslib` (`SlotterMageBridge_SendEvent`) and dispatched in `src/client/bridge.ts`.
+
+| Event | JSON Payload | Description |
+| --- | --- | --- |
+| `ready` | `{ "bossId": string, "maxHp": number, "maxShield": number, "startingShield": number }` | Sent once Unity has initialized and subscribed to bridge events. Seeds a fresh raid with the game-declared boss ID and starting stats if not yet seeded, and triggers the host to deliver `SetPlayerProfile` followed by `BeginRun`. |
+| `runFinished` | `{ "runId": string, "damage": number, "shieldDamage": number, "outcome": "player-dead" \| "enemy-dead" \| "turn-limit", "startHand": string[], "bonusHand": string[] }` | Sent when an encounter ends. `damage` and `shieldDamage` are non-negative deltas dealt to the boss during the run. |
+
+### Host → Unity (`unityInstance.SendMessage('DevvitBridge', method, arg)`)
+
+Invoked from `src/client/hooks/useGameApi.ts` via `useUnity().sendMessage`.
+
+| Method | Argument | Description |
+| --- | --- | --- |
+| `SetPlayerProfile` | JSON: `{ "username": string, "snoovatar": string, "maxTurns": number }` | Delivered after both `/api/init` and Unity `ready` resolve, always before `BeginRun`. Updates player name, avatar texture, and turn limit. |
+| `BeginRun` | JSON: `{ "runId": string, "bossId": string, "currentHp": number, "currentShield": number, "startHand": string[], "bonusHand": string[], "streak": number }` | Starts the encounter with server-tracked boss HP/shield, persisted hands, and player streak. |
+| `RunResult` | JSON: `{ "runId": string, "status": "recorded" \| "duplicate" \| "raid-closed", "bestDamage": number, "currentHp": number, "currentShield": number }` | Server response to `runFinished` (`/api/runs/finish`). |
+| `ShowToast` | Plain string `message` (not JSON) | Realtime broadcast notifications (e.g., boss defeated by the community). |
+
+### Lifecycle Sequence
+
+1. Host installs `window.devvitBridge.send` at module load (`src/client/bridge.ts`) and fetches `GET /api/init`.
+2. Unity boots `BossScene`, `RedditGameManager` subscribes to `DevvitBridge` in `Awake`, and sends `ready` in `Start`.
+3. Once both `/api/init` and `ready` are available, host sends `SetPlayerProfile`, calls `POST /api/runs/start`, and sends `BeginRun`.
+4. Player plays the encounter. On completion, Unity sends `runFinished`.
+5. Host calls `POST /api/runs/finish` and sends `RunResult`.
+6. Realtime boss-defeat broadcasts arrive asynchronously at any time via `ShowToast`.
+

@@ -30,11 +30,13 @@ function finish(
   return finishRun({ runId, damage, shieldDamage, outcome, startHand, bonusHand });
 }
 
-test('creates an initial raid with unseeded defaults', async () => {
+const RAID_UID_PATTERN = /^raid_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+test('creates an initial raid with a generated UID and unseeded defaults', async () => {
   await runWithContext(makeContext(), async () => {
     const raid = await createInitialRaid('t3_testpost', 'testsub');
-    expect(raid.raidId).toBe('raid_1');
-    expect(raid.bossId).toBe('ember_wyrm');
+    expect(raid.raidId).toMatch(RAID_UID_PATTERN);
+    expect(raid.bossId).toBe('');
     expect(raid.currentHp).toBe(5000);
     expect(raid.currentShield).toBe(1000);
     expect(raid.initialHp).toBe(5000);
@@ -43,6 +45,10 @@ test('creates an initial raid with unseeded defaults', async () => {
     expect(raid.postId).toBe('t3_testpost');
     expect(raid.subredditName).toBe('testsub');
     expect(raid.seeded).toBe(false);
+
+    const secondRaid = await createInitialRaid('t3_testpost', 'testsub');
+    expect(secondRaid.raidId).toMatch(RAID_UID_PATTERN);
+    expect(secondRaid.raidId).not.toBe(raid.raidId);
   });
 });
 
@@ -50,10 +56,10 @@ test('getInit returns the active raid, player state, profile info, maxTurns, and
   await runWithContext(
     makeContext({ snoovatar: 'https://i.redd.it/snoovatar/avatars/test.png' }),
     async () => {
-      await createInitialRaid('t3_testpost', 'testsub');
+      const created = await createInitialRaid('t3_testpost', 'testsub');
       const init = await getInit();
-      expect(init.raid.raidId).toBe('raid_1');
-      expect(init.raid.bossId).toBe('ember_wyrm');
+      expect(init.raid.raidId).toBe(created.raidId);
+      expect(init.raid.bossId).toBe('');
       expect(init.player).not.toBeNull();
       expect(init.player!.streak).toBe(0);
       expect(init.player!.startHand).toEqual([]);
@@ -73,8 +79,7 @@ test('startRun returns a run with boss state and injected hands', async () => {
     await createInitialRaid('t3_testpost', 'testsub');
     const run = await startRun();
     expect(run.runId).toBeTruthy();
-    expect(run.raidId).toBe('raid_1');
-    expect(run.bossId).toBe('ember_wyrm');
+    expect(run.bossId).toBe('');
     expect(run.currentHp).toBe(5000);
     expect(run.currentShield).toBe(1000);
     expect(run.startHand).toEqual([]);
@@ -83,16 +88,63 @@ test('startRun returns a run with boss state and injected hands', async () => {
   });
 });
 
-test('startRun seeds a fresh raid with the game-declared boss values', async () => {
+test('startRun seeds a fresh raid once with game-declared bossId, HP, maxShield, and startingShield', async () => {
+  await runWithContext(makeContext(), async () => {
+    const raid = await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun({
+      bossId: 'ice_junky',
+      maxHp: 120,
+      maxShield: 50,
+      startingShield: 20,
+    });
+    expect(run.bossId).toBe('ice_junky');
+    expect(run.currentHp).toBe(120);
+    expect(run.currentShield).toBe(20);
+
+    const init = await getInit();
+    expect(init.raid.raidId).toBe(raid.raidId);
+    expect(init.raid.bossId).toBe('ice_junky');
+    expect(init.raid.initialHp).toBe(120);
+    expect(init.raid.currentHp).toBe(120);
+    expect(init.raid.initialShield).toBe(50);
+    expect(init.raid.currentShield).toBe(20);
+    expect(init.raid.seeded).toBe(true);
+
+    // Subsequent runs must not re-seed an already seeded raid.
+    const nextRun = await startRun({
+      bossId: 'other_boss',
+      maxHp: 999,
+      maxShield: 999,
+      startingShield: 999,
+    });
+    expect(nextRun.bossId).toBe('ice_junky');
+    expect(nextRun.currentHp).toBe(120);
+    expect(nextRun.currentShield).toBe(20);
+  });
+});
+
+test('startRun supports zero startingShield and clamps out-of-range startingShield', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    const run = await startRun({ maxHp: 120, maxShield: 40 });
-    expect(run.currentHp).toBe(120);
-    expect(run.currentShield).toBe(40);
-    const init = await getInit();
-    expect(init.raid.initialHp).toBe(120);
-    expect(init.raid.initialShield).toBe(40);
-    expect(init.raid.seeded).toBe(true);
+    const zeroShieldRun = await startRun({
+      bossId: 'dungeon_rat',
+      maxHp: 200,
+      maxShield: 40,
+      startingShield: 0,
+    });
+    expect(zeroShieldRun.currentShield).toBe(0);
+    const afterZero = await getInit();
+    expect(afterZero.raid.initialShield).toBe(40);
+    expect(afterZero.raid.currentShield).toBe(0);
+
+    await createInitialRaid('t3_testpost', 'testsub');
+    const clampedRun = await startRun({
+      bossId: 'plague_doctor',
+      maxHp: 300,
+      maxShield: 60,
+      startingShield: 250,
+    });
+    expect(clampedRun.currentShield).toBe(60);
   });
 });
 
@@ -158,10 +210,10 @@ test('applyPendingDamage skips when there is no pending damage', async () => {
   });
 });
 
-test('applyPendingDamage subtracts HP and shield damage independently', async () => {
+test('applyPendingDamage subtracts HP and shield damage independently and injects updated stats into next run', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    await startRun({ maxHp: 5000, maxShield: 1000 });
+    await startRun({ bossId: 'ice_junky', maxHp: 5000, maxShield: 1000, startingShield: 800 });
     const run = await startRun();
     await finish(run.runId, 300, 'enemy-dead', [], [], 200);
 
@@ -171,14 +223,25 @@ test('applyPendingDamage subtracts HP and shield damage independently', async ()
     const init = await getInit();
     // 300 HP damage and 200 shield damage applied to their own pools.
     expect(init.raid.currentHp).toBe(4700);
-    expect(init.raid.currentShield).toBe(800);
+    expect(init.raid.currentShield).toBe(600);
+
+    // Next player starting a run receives the persisted current boss stats.
+    const followUpRun = await startRun({
+      bossId: 'ice_junky',
+      maxHp: 5000,
+      maxShield: 1000,
+      startingShield: 800,
+    });
+    expect(followUpRun.bossId).toBe('ice_junky');
+    expect(followUpRun.currentHp).toBe(4700);
+    expect(followUpRun.currentShield).toBe(600);
   });
 });
 
-test('applyPendingDamage sums all players and defeats the boss, then rotates', async () => {
+test('applyPendingDamage sums all players and defeats the boss, rotating to a new UID raid', async () => {
   await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost', 'testsub');
-    await startRun({ maxHp: 5000, maxShield: 1000 });
+    const firstRaid = await createInitialRaid('t3_testpost', 'testsub');
+    await startRun({ bossId: 'ice_junky', maxHp: 5000, maxShield: 1000 });
     const run = await startRun();
     await finish(run.runId, 7000, 'enemy-dead');
 
@@ -186,19 +249,23 @@ test('applyPendingDamage sums all players and defeats the boss, then rotates', a
     expect(result.applied).toBe(true);
 
     const init = await getInit();
-    // Boss defeated and rotated to the next boss with a fresh (unseeded) raid.
-    expect(init.raid.bossId).toBe('frost_hydra');
+    // Boss defeated and rotated to a fresh (unseeded) raid with a new UID.
+    expect(init.raid.raidId).toMatch(RAID_UID_PATTERN);
+    expect(init.raid.raidId).not.toBe(firstRaid.raidId);
+    expect(init.raid.bossId).toBe('');
     expect(init.raid.seeded).toBe(false);
+    expect(init.damageBoard.participants).toBe(0);
     expect(init.latestDefeat).not.toBeNull();
-    expect(init.latestDefeat!.bossId).toBe('ember_wyrm');
-    expect(init.latestDefeat!.nextBossId).toBe('frost_hydra');
+    expect(init.latestDefeat!.raidId).toBe(firstRaid.raidId);
+    expect(init.latestDefeat!.bossId).toBe('ice_junky');
+    expect(init.latestDefeat!.nextRaidId).toBe(init.raid.raidId);
   });
 });
 
 test('multiple players each contribute their best damage', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    await startRun({ maxHp: 5000, maxShield: 1000 });
+    await startRun({ bossId: 'ice_junky', maxHp: 5000, maxShield: 1000 });
     const run1 = await startRun();
     await finish(run1.runId, 200);
   });
@@ -219,8 +286,9 @@ test('multiple players each contribute their best damage', async () => {
 test('getInit lazily creates a raid when none exists but there is a post', async () => {
   await runWithContext(makeContext(), async () => {
     const init = await getInit();
-    expect(init.raid.raidId).toBe('raid_1');
-    expect(init.raid.bossId).toBe('ember_wyrm');
+    expect(init.raid.raidId).toMatch(RAID_UID_PATTERN);
+    expect(init.raid.bossId).toBe('');
+    expect(init.raid.seeded).toBe(false);
     expect(init.raid.postId).toBe('t3_testpost');
   });
 });
