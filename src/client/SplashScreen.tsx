@@ -23,7 +23,7 @@ const Bar = ({ label, current, max }: { label: string; current: number; max: num
       <div className="flex justify-between text-xs text-gray-400">
         <span>{label}</span>
         <span>
-          {current} / {max}
+          {Math.round(current)} / {Math.round(max)}
         </span>
       </div>
       <div className="w-full h-2 bg-gray-700 rounded-full overflow-hidden">
@@ -83,14 +83,37 @@ export const SplashScreen = () => {
           <p className="text-lg font-mono text-red-400">{init.raid.bossId}</p>
           <Bar label="HP" current={init.raid.currentHp} max={init.raid.initialHp} />
           <Bar label="Shield" current={init.raid.currentShield} max={init.raid.initialShield} />
+
           <p className="text-xs text-gray-400">
-            Damage applies in: <span className="text-orange-300 font-mono">{formatCountdown(remainingMs)}</span>
+            Damage applies in:{' '}
+            <span className="text-orange-300 font-mono">{formatCountdown(remainingMs)}</span>
           </p>
+
           {init.player && (
             <p className="text-xs text-gray-500">
               Hey {context.username ?? 'mage'}! Streak: {init.player.streak}
             </p>
           )}
+
+          <div className="pt-2 border-t border-gray-700 text-left space-y-2">
+            <p className="text-xs text-gray-400">
+              <span className="text-white font-semibold">{init.damageBoard.participants}</span>{' '}
+              mage{init.damageBoard.participants === 1 ? '' : 's'} dealt damage this hour
+            </p>
+
+            {init.damageBoard.top5.length > 0 && (
+              <ol className="space-y-1">
+                {init.damageBoard.top5.map((entry, i) => (
+                  <li key={entry.username} className="flex justify-between text-xs">
+                    <span className="text-gray-300">
+                      {i + 1}. u/{entry.username}
+                    </span>
+                    <span className="text-orange-300 font-mono">{Math.round(entry.damage)} dmg</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
         </div>
       )}
 

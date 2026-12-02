@@ -63,7 +63,32 @@ function nextWindowBoundary(now: Date): Date {
 
 async function readRaid(raidId: string): Promise<RaidSnapshot | null> {
   const raw = await redis.get(keys.raid(raidId));
-  return raw ? (JSON.parse(raw) as RaidSnapshot) : null;
+  if (!raw) return null;
+  const parsed = JSON.parse(raw) as Partial<RaidSnapshot> & { maxHp?: number; maxShield?: number };
+  return normalizeRaid(raidId, parsed);
+}
+
+// Older deployments persisted a raid without initialHp/initialShield/currentShield
+// or seeded. Normalize any missing/legacy fields so the client never sees undefined.
+function normalizeRaid(
+  raidId: string,
+  r: Partial<RaidSnapshot> & { maxHp?: number; maxShield?: number },
+): RaidSnapshot {
+  const num = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return {
+    raidId: r.raidId ?? raidId,
+    bossId: r.bossId ?? 'ember_wyrm',
+    currentHp: num(r.currentHp, DEFAULT_HP),
+    currentShield: num(r.currentShield, DEFAULT_SHIELD),
+    initialHp: num(r.initialHp, num(r.maxHp, DEFAULT_HP)),
+    initialShield: num(r.initialShield, num(r.maxShield, DEFAULT_SHIELD)),
+    status: r.status === 'defeated' ? 'defeated' : 'active',
+    postId: r.postId ?? '',
+    subredditName: r.subredditName ?? '',
+    lastAppliedAt: r.lastAppliedAt ?? new Date().toISOString(),
+    seeded: r.seeded ?? true,
+  };
 }
 
 async function writeRaid(raid: RaidSnapshot): Promise<void> {
@@ -160,12 +185,21 @@ export async function getInit(): Promise<InitResponse> {
     ? (JSON.parse(latestDefeatRaw) as BossDefeatedEvent)
     : null;
 
+  // Current-window damage board: everyone who dealt damage, top 5 by HP damage.
+  const pendingRaw = await redis.hGetAll(keys.pending);
+  const board = Object.entries(pendingRaw).map(([, raw]) => {
+    const entry = JSON.parse(raw) as { damage: number; username: string };
+    return { username: entry.username, damage: entry.damage };
+  });
+  const top5 = [...board].sort((a, b) => b.damage - a.damage).slice(0, TOP_N);
+
   return {
     raid,
     player,
     latestDefeat,
     realtimeChannel: REALTIME_CHANNEL,
     nextApplyAt: nextWindowBoundary(new Date()).toISOString(),
+    damageBoard: { participants: board.length, top5 },
   };
 }
 

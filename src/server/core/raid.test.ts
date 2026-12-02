@@ -1,6 +1,6 @@
 import { createDevvitTest } from '@devvit/test/server/vitest';
 import { expect } from 'vitest';
-import { runWithContext } from '@devvit/web/server';
+import { runWithContext, redis } from '@devvit/web/server';
 import type { Context } from '@devvit/web/server';
 import type { RunOutcome } from '../../shared/api';
 import { createInitialRaid, startRun, finishRun, getInit, applyPendingDamage } from './raid';
@@ -220,5 +220,44 @@ test('getInit lazily creates a raid when none exists but there is a post', async
 test('getInit throws no-active-raid when no raid and no post context', async () => {
   await runWithContext(makeContext({ postId: undefined }), async () => {
     await expect(getInit()).rejects.toThrow('No active raid');
+  });
+});
+
+test('getInit reports the current damage board (participants + top 5)', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun();
+    await finish(run.runId, 300, 'enemy-dead', [], [], 100);
+
+    const init = await getInit();
+    expect(init.damageBoard.participants).toBe(1);
+    expect(init.damageBoard.top5).toHaveLength(1);
+    expect(init.damageBoard.top5[0]!.username).toBe('testuser');
+    expect(init.damageBoard.top5[0]!.damage).toBe(300);
+  });
+});
+
+test('normalizes a legacy raid schema (missing initialHp/shield) on read', async () => {
+  await runWithContext(makeContext(), async () => {
+    // Write a pre-refactor raid shape directly: has maxHp, no shield/initial fields.
+    await redis.set(
+      'raid:legacy',
+      JSON.stringify({
+        raidId: 'legacy',
+        bossId: 'ember_wyrm',
+        currentHp: 4940,
+        maxHp: 5000,
+        status: 'active',
+        postId: 't3_testpost',
+        subredditName: 'testsub',
+      }),
+    );
+    await redis.set('raid:active', 'legacy');
+
+    const init = await getInit();
+    expect(init.raid.currentHp).toBe(4940);
+    expect(init.raid.initialHp).toBe(5000);
+    expect(init.raid.currentShield).toBe(1000);
+    expect(init.raid.initialShield).toBe(1000);
   });
 });

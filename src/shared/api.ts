@@ -36,12 +36,21 @@ export type PlayerState = {
   totalDamage: number;
 };
 
+export type DamageBoardEntry = {
+  username: string;
+  damage: number;
+};
+
 export type InitResponse = {
   raid: RaidSnapshot;
   player: PlayerState | null;
   latestDefeat: BossDefeatedEvent | null;
   realtimeChannel: string;
   nextApplyAt: string;
+  damageBoard: {
+    participants: number;
+    top5: DamageBoardEntry[];
+  };
 };
 
 export type RunStartRequest = {
