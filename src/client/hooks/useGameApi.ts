@@ -3,6 +3,7 @@ import { connectRealtime } from '@devvit/web/client';
 import type {
   BossDefeatedEvent,
   InitResponse,
+  ReadyEvent,
   RunFinishedEvent,
   RunFinishResponse,
   RunStartResponse,
@@ -64,11 +65,11 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
     }
   }, []);
 
-  const startRun = useCallback(async () => {
+  const startRun = useCallback(async (payload?: ReadyEvent) => {
     try {
       const run = await apiFetch<RunStartResponse>('/runs/start', {
         method: 'POST',
-        body: '{}',
+        body: JSON.stringify(payload ?? {}),
       });
       sendMessage('BeginRun', JSON.stringify(run));
     } catch (err) {
@@ -94,7 +95,7 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
   // Route Unity's outbound events to the server, and the responses back to Unity.
   useEffect(() => {
     setBridgeHandlers({
-      onReady: () => void startRun(),
+      onReady: (payload) => void startRun(payload),
       onRunFinished: (payload) => void handleRunFinished(payload),
     });
   }, [startRun, handleRunFinished]);
@@ -119,7 +120,7 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
           seenEventsRef.current.add(event.eventId);
           const message = `${event.bossId} was defeated! Next boss: ${event.nextBossId}`;
           showToast(message);
-          sendMessage('ShowToast', JSON.stringify({ message }));
+          sendMessage('ShowToast', message);
         },
       });
       if (disposed) void connection.disconnect();

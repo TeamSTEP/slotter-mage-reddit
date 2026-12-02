@@ -240,8 +240,12 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   }
 
   const damage = body.damage;
+  const shieldDamage = body.shieldDamage;
   if (!Number.isFinite(damage) || damage < 0) {
     throw new RaidError('invalid-damage', 'Damage must be a non-negative finite number');
+  }
+  if (!Number.isFinite(shieldDamage) || shieldDamage < 0) {
+    throw new RaidError('invalid-damage', 'Shield damage must be a non-negative finite number');
   }
 
   const raid = await readRaid(run.raidId);
@@ -265,12 +269,14 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   // Keep the player's best damage in the current window (replays can improve it).
   const currentRaw = await redis.hGet(keys.pending, userId);
   const current = currentRaw
-    ? (JSON.parse(currentRaw) as { damage: number; username: string })
+    ? (JSON.parse(currentRaw) as { damage: number; shieldDamage: number; username: string })
     : null;
   let bestDamage: number;
   if (!current || damage > current.damage) {
     bestDamage = damage;
-    await redis.hSet(keys.pending, { [userId]: JSON.stringify({ damage, username }) });
+    await redis.hSet(keys.pending, {
+      [userId]: JSON.stringify({ damage, shieldDamage, username }),
+    });
   } else {
     bestDamage = current.damage;
   }
@@ -310,8 +316,8 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
 export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   const pendingRaw = await redis.hGetAll(keys.pending);
   const entries = Object.entries(pendingRaw).map(([userId, raw]) => {
-    const parsed = JSON.parse(raw) as { damage: number; username: string };
-    return { userId, damage: parsed.damage, username: parsed.username };
+    const parsed = JSON.parse(raw) as { damage: number; shieldDamage: number; username: string };
+    return { userId, damage: parsed.damage, shieldDamage: parsed.shieldDamage, username: parsed.username };
   });
   if (entries.length === 0) {
     return { applied: false };
@@ -329,10 +335,9 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   }
 
   const totalDamage = entries.reduce((sum, e) => sum + e.damage, 0);
-  const shieldAbsorb = Math.min(totalDamage, raid.currentShield);
-  raid.currentShield -= shieldAbsorb;
-  const hpDamage = totalDamage - shieldAbsorb;
-  raid.currentHp = Math.max(0, raid.currentHp - hpDamage);
+  const totalShieldDamage = entries.reduce((sum, e) => sum + e.shieldDamage, 0);
+  raid.currentShield = Math.max(0, raid.currentShield - totalShieldDamage);
+  raid.currentHp = Math.max(0, raid.currentHp - totalDamage);
   raid.lastAppliedAt = new Date().toISOString();
 
   let defeatEvent: BossDefeatedEvent | null = null;

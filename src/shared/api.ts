@@ -66,6 +66,7 @@ export type RunOutcome = 'player-dead' | 'enemy-dead' | 'turn-limit';
 export type RunFinishRequest = {
   runId: string;
   damage: number;
+  shieldDamage: number;
   outcome: RunOutcome;
   startHand: string[];
   bonusHand: string[];
@@ -80,9 +81,15 @@ export type RunFinishResponse = {
 };
 
 // Unity -> host events (carried over window.devvitBridge.send).
+export type ReadyEvent = {
+  maxHp: number;
+  maxShield: number;
+};
+
 export type RunFinishedEvent = {
   runId: string;
   damage: number;
+  shieldDamage: number;
   outcome: RunOutcome;
   startHand: string[];
   bonusHand: string[];

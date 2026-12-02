@@ -25,8 +25,9 @@ function finish(
   outcome: RunOutcome = 'enemy-dead',
   startHand: string[] = [],
   bonusHand: string[] = [],
+  shieldDamage = 0,
 ) {
-  return finishRun({ runId, damage, outcome, startHand, bonusHand });
+  return finishRun({ runId, damage, shieldDamage, outcome, startHand, bonusHand });
 }
 
 test('creates an initial raid with unseeded defaults', async () => {
@@ -149,37 +150,20 @@ test('applyPendingDamage skips when there is no pending damage', async () => {
   });
 });
 
-test('applyPendingDamage applies damage to shield first, then HP', async () => {
+test('applyPendingDamage subtracts HP and shield damage independently', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    // Seed to a known state.
     await startRun({ maxHp: 5000, maxShield: 1000 });
     const run = await startRun();
-    await finish(run.runId, 300);
+    await finish(run.runId, 300, 'enemy-dead', [], [], 200);
 
     const result = await applyPendingDamage();
     expect(result.applied).toBe(true);
 
     const init = await getInit();
-    // 300 damage absorbed by the 1000 shield; HP untouched.
-    expect(init.raid.currentShield).toBe(700);
-    expect(init.raid.currentHp).toBe(5000);
-  });
-});
-
-test('applyPendingDamage spills past shield into HP', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost', 'testsub');
-    await startRun({ maxHp: 5000, maxShield: 1000 });
-    const run = await startRun();
-    await finish(run.runId, 1500);
-
-    await applyPendingDamage();
-
-    const init = await getInit();
-    // 1000 to shield, 500 to HP.
-    expect(init.raid.currentShield).toBe(0);
-    expect(init.raid.currentHp).toBe(4500);
+    // 300 HP damage and 200 shield damage applied to their own pools.
+    expect(init.raid.currentHp).toBe(4700);
+    expect(init.raid.currentShield).toBe(800);
   });
 });
 
@@ -218,9 +202,9 @@ test('multiple players each contribute their best damage', async () => {
   await runWithContext(makeContext(), async () => {
     await applyPendingDamage();
     const init = await getInit();
-    // 200 + 300 = 500 damage, all absorbed by the 1000 shield.
-    expect(init.raid.currentShield).toBe(500);
-    expect(init.raid.currentHp).toBe(5000);
+    // 200 + 300 = 500 HP damage; shield untouched.
+    expect(init.raid.currentHp).toBe(4500);
+    expect(init.raid.currentShield).toBe(1000);
   });
 });
 
