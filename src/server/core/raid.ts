@@ -22,6 +22,15 @@ const DEFAULT_HP = 5000;
 const DEFAULT_SHIELD = 1000;
 const REALTIME_CHANNEL = 'raid_updates';
 const MAX_TURNS = 15;
+const FINISHED_OUTCOMES: readonly RunOutcome[] = ['player-dead', 'enemy-dead', 'turn-limit'];
+
+function isRunOutcome(v: unknown): v is RunOutcome {
+  return FINISHED_OUTCOMES.some((o) => o === v);
+}
+
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
 
 export class RaidError extends Error {
   constructor(
@@ -277,6 +286,22 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   const username = context.username;
   if (!userId || !username) {
     throw new RaidError('unauthenticated', 'Sign in required');
+  }
+
+  // A run only counts as finished when the game reports a real end state with
+  // complete data. Reject anything else without touching the run, so it stays
+  // 'started' and nothing is recorded.
+  if (
+    !body ||
+    typeof body.runId !== 'string' ||
+    !body.runId ||
+    typeof body.damage !== 'number' ||
+    typeof body.shieldDamage !== 'number' ||
+    !isRunOutcome(body.outcome) ||
+    !isStringArray(body.startHand) ||
+    !isStringArray(body.bonusHand)
+  ) {
+    throw new RaidError('run-not-finished', 'Run is not finished or the game sent no result data');
   }
 
   const run = await readRun(body.runId);

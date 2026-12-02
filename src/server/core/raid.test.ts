@@ -163,6 +163,28 @@ test('finishRun records damage and keeps the best per player in the window', asy
   });
 });
 
+test('finishRun rejects a run that is not over or has no game data, leaving it unfinished', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun();
+    const bad: unknown[] = [
+      {},
+      { runId: run.runId },
+      { runId: run.runId, damage: 50, shieldDamage: 0, startHand: [], bonusHand: [] },
+      { runId: run.runId, damage: 50, shieldDamage: 0, outcome: 'in-progress', startHand: [], bonusHand: [] },
+      { runId: run.runId, damage: 50, shieldDamage: 0, outcome: 'enemy-dead' },
+    ];
+    for (const body of bad) {
+      // @ts-expect-error deliberately malformed payload from the game client
+      await expect(finishRun(body)).rejects.toMatchObject({ code: 'run-not-finished' });
+    }
+    // Nothing recorded, and the run can still be finished properly afterwards.
+    expect((await getInit()).damageBoard.participants).toBe(0);
+    const ok = await finish(run.runId, 50);
+    expect(ok.status).toBe('recorded');
+  });
+});
+
 test('finishRun is idempotent (duplicate returns recorded result)', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
