@@ -32,7 +32,8 @@
       {
         "label": "Reset raid data",
         "description": "Clear the active raid, pending damage, and your player state",
-        "location": "subreddit",
+        "location": ["subreddit", "post"],
+        "postFilter": "currentApp",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/reset-raid"
       },
