@@ -138,7 +138,8 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
           const event = data as BossDefeatedEvent;
           if (!event.eventId || seenEventsRef.current.has(event.eventId)) return;
           seenEventsRef.current.add(event.eventId);
-          const message = `${event.bossId} was defeated! Next boss: ${event.nextBossId}`;
+          const bossLabel = event.bossId || 'The raid boss';
+          const message = `${bossLabel} was defeated! A new raid has begun.`;
           showToast(message);
           sendMessage('ShowToast', message);
         },

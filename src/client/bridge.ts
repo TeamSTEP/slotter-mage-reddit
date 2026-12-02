@@ -26,7 +26,12 @@ function dispatch(eventName: string, jsonPayload: string): void {
   try {
     payload = JSON.parse(jsonPayload);
   } catch {
-    // Malformed payload; fall back to an empty object.
+    // Malformed payload. 'ready' tolerates an empty object, but a run result must
+    // never be fabricated, so runFinished is dropped below.
+    if (eventName === 'runFinished') {
+      console.warn('[bridge] dropping runFinished with an unparseable payload');
+      return;
+    }
   }
 
   switch (eventName) {

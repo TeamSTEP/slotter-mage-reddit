@@ -80,9 +80,15 @@ export const SplashScreen = () => {
 
       {init && (
         <div className="w-full max-w-xs space-y-3 text-center">
-          <p className="text-lg font-mono text-red-400">{init.raid.bossId}</p>
-          <Bar label="HP" current={init.raid.currentHp} max={init.raid.initialHp} />
-          <Bar label="Shield" current={init.raid.currentShield} max={init.raid.initialShield} />
+          {init.raid.seeded ? (
+            <>
+              <p className="text-lg font-mono text-red-400">{init.raid.bossId || 'Raid Boss'}</p>
+              <Bar label="HP" current={init.raid.currentHp} max={init.raid.initialHp} />
+              <Bar label="Shield" current={init.raid.currentShield} max={init.raid.initialShield} />
+            </>
+          ) : (
+            <p className="text-sm text-gray-400">A new raid boss awaits the first challenger!</p>
+          )}
 
           <p className="text-xs text-gray-400">
             Damage applies in:{' '}

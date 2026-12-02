@@ -8,7 +8,6 @@ export type BossDefeatedEvent = {
   raidId: string;
   bossId: string;
   nextRaidId: string;
-  nextBossId: string;
   defeatedAt: string;
 };
 
@@ -64,15 +63,16 @@ export type PlayerProfilePayload = {
 };
 
 export type RunStartRequest = {
-  // The game declares the boss's initial HP/shield; the server uses these
-  // to seed a fresh raid. Ignored once the raid is already seeded.
+  // The game declares the boss's identity and initial HP/shield; the server
+  // uses these to seed a fresh raid once. Ignored once the raid is already seeded.
+  bossId?: string;
   maxHp?: number;
   maxShield?: number;
+  startingShield?: number;
 };
 
 export type RunStartResponse = {
   runId: string;
-  raidId: string;
   bossId: string;
   currentHp: number;
   currentShield: number;
@@ -102,8 +102,10 @@ export type RunFinishResponse = {
 
 // Unity -> host events (carried over window.devvitBridge.send).
 export type ReadyEvent = {
+  bossId: string;
   maxHp: number;
   maxShield: number;
+  startingShield: number;
 };
 
 export type RunFinishedEvent = {

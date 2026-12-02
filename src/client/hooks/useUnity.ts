@@ -3,9 +3,9 @@ import type { UnityInstance } from '../unity';
 
 const BUILD = '/game/Build';
 
-// The GameObject hosting the RedditGameManager MonoBehaviour, and therefore the
+// The GameObject hosting the DevvitBridge MonoBehaviour, and therefore the
 // target of every host -> Unity SendMessage call.
-export const UNITY_GAME_OBJECT = 'RedditGameManager';
+export const UNITY_GAME_OBJECT = 'DevvitBridge';
 
 const loadScript = (src: string) =>
   new Promise<void>((resolve, reject) => {
