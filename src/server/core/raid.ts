@@ -482,3 +482,19 @@ export async function createInitialRaid(postId: string, subredditName: string): 
   await persistNewRaid(snapshot);
   return snapshot;
 }
+
+// Devvit Redis cannot list keys, so a full flush is impossible. Clear every key
+// the app knows about: the active raid and its pending damage, the defeat
+// banner, and the calling moderator's player state. The next getInit() inside a
+// post self-heals a fresh raid via getOrCreateActiveRaid().
+export async function resetRaidData(): Promise<void> {
+  const activeId = await redis.get(keys.activeRaid);
+  const toDelete = [keys.activeRaid, keys.latestDefeat];
+  if (activeId) {
+    toDelete.push(keys.raid(activeId), keys.pending(activeId));
+  }
+  if (context.userId) {
+    toDelete.push(keys.player(context.userId));
+  }
+  await redis.del(...toDelete);
+}

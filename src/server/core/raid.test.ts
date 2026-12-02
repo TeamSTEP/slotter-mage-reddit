@@ -3,7 +3,14 @@ import { expect } from 'vitest';
 import { runWithContext, redis } from '@devvit/web/server';
 import type { Context } from '@devvit/web/server';
 import type { RunOutcome } from '../../shared/api';
-import { createInitialRaid, startRun, finishRun, getInit, applyPendingDamage } from './raid';
+import {
+  createInitialRaid,
+  startRun,
+  finishRun,
+  getInit,
+  applyPendingDamage,
+  resetRaidData,
+} from './raid';
 
 const test = createDevvitTest();
 
@@ -302,6 +309,34 @@ test('multiple players each contribute their best damage', async () => {
     // 200 + 300 = 500 HP damage; shield untouched.
     expect(init.raid.currentHp).toBe(4500);
     expect(init.raid.currentShield).toBe(1000);
+  });
+});
+
+test('resetRaidData clears the active raid, pending damage, defeat banner, and caller state', async () => {
+  await runWithContext(makeContext(), async () => {
+    const created = await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun({
+      bossId: 'ice_junky',
+      maxHp: 120,
+      maxShield: 50,
+      startingShield: 20,
+    });
+    await finish(run.runId, 40, 'enemy-dead', [], [], 10);
+    await redis.set('raid:latestDefeat', '{"eventId":"evt_test"}');
+
+    await resetRaidData();
+
+    expect(await redis.get('raid:active')).toBeUndefined();
+    expect(await redis.get(`raid:${created.raidId}`)).toBeUndefined();
+    expect(await redis.hGet(`raid:${created.raidId}:pending`, 't2_testuser')).toBeUndefined();
+    expect(await redis.get('raid:latestDefeat')).toBeUndefined();
+    expect(await redis.get('player:t2_testuser')).toBeUndefined();
+
+    // The next init inside a post self-heals a fresh, unseeded raid.
+    const init = await getInit();
+    expect(init.raid.raidId).not.toBe(created.raidId);
+    expect(init.raid.seeded).toBe(false);
+    expect(init.player!.streak).toBe(0);
   });
 });
 
