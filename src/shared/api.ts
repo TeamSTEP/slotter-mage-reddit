@@ -1,18 +1,116 @@
-export type InitResponse = {
-  type: 'init';
+export type ApiError = {
+  error: string;
+  code: string;
+};
+
+export type BossDefeatedEvent = {
+  eventId: string;
+  raidId: string;
+  bossId: string;
+  nextRaidId: string;
+  nextBossId: string;
+  defeatedAt: string;
+};
+
+export type RaidSnapshot = {
+  raidId: string;
+  bossId: string;
+  // Live state, updated hourly by the scheduler. No hardcoded max: the
+  // game declares the initial values and the server tracks the rest.
+  currentHp: number;
+  currentShield: number;
+  initialHp: number;
+  initialShield: number;
+  status: 'active' | 'defeated';
   postId: string;
-  count: number;
+  subredditName: string;
+  lastAppliedAt: string;
+  seeded: boolean;
+};
+
+export type PlayerState = {
+  streak: number;
+  lastRunDay: string | null;
+  startHand: string[];
+  bonusHand: string[];
+  totalDamage: number;
+};
+
+export type DamageBoardEntry = {
   username: string;
+  damage: number;
 };
 
-export type IncrementResponse = {
-  type: 'increment';
-  postId: string;
-  count: number;
+export type InitResponse = {
+  raid: RaidSnapshot;
+  player: PlayerState | null;
+  username: string;
+  snoovatar: string | null;
+  maxTurns: number;
+  latestDefeat: BossDefeatedEvent | null;
+  realtimeChannel: string;
+  nextApplyAt: string;
+  damageBoard: {
+    participants: number;
+    top5: DamageBoardEntry[];
+  };
 };
 
-export type DecrementResponse = {
-  type: 'decrement';
-  postId: string;
-  count: number;
+// Host -> Unity payloads (carried over unityInstance.SendMessage).
+export type PlayerProfilePayload = {
+  username: string;
+  snoovatar: string;
+  maxTurns: number;
+};
+
+export type RunStartRequest = {
+  // The game declares the boss's initial HP/shield; the server uses these
+  // to seed a fresh raid. Ignored once the raid is already seeded.
+  maxHp?: number;
+  maxShield?: number;
+};
+
+export type RunStartResponse = {
+  runId: string;
+  raidId: string;
+  bossId: string;
+  currentHp: number;
+  currentShield: number;
+  startHand: string[];
+  bonusHand: string[];
+  streak: number;
+};
+
+export type RunOutcome = 'player-dead' | 'enemy-dead' | 'turn-limit';
+
+export type RunFinishRequest = {
+  runId: string;
+  damage: number;
+  shieldDamage: number;
+  outcome: RunOutcome;
+  startHand: string[];
+  bonusHand: string[];
+};
+
+export type RunFinishResponse = {
+  runId: string;
+  status: 'recorded' | 'duplicate' | 'raid-closed';
+  bestDamage: number;
+  currentHp: number;
+  currentShield: number;
+};
+
+// Unity -> host events (carried over window.devvitBridge.send).
+export type ReadyEvent = {
+  maxHp: number;
+  maxShield: number;
+};
+
+export type RunFinishedEvent = {
+  runId: string;
+  damage: number;
+  shieldDamage: number;
+  outcome: RunOutcome;
+  startHand: string[];
+  bonusHand: string[];
 };

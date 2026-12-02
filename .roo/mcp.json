@@ -3,10 +3,15 @@
 		"ai-game-developer": {
 			"disabled": false,
 			"type": "streamable-http",
-			"url": "https://ai-game.dev/mcp",
+			"url": "https://ai-game.dev/mcp/p/3df79fca",
 			"alwaysAllow": [
 				"list_engine_instances",
-				"unity-tool-list"
+				"unity-tool-list",
+				"select_engine_instance",
+				"rql-mutate",
+				"rql-query",
+				"tests-run",
+				"script-read"
 			]
 		},
 		"time": {
@@ -14,10 +19,6 @@
 			"args": [
 				"mcp-server-time"
 			]
-		},
-		"devvit": {
-			"command": "npx",
-			"args": ["-y", "@devvit/mcp"]
 		}
 	}
 }

@@ -1,6 +1,9 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
   "name": "slotter-mage",
+  "permissions": {
+    "reddit": true
+  },
   "post": {
     "dir": "dist/client",
     "entrypoints": {
@@ -40,6 +43,14 @@
   },
   "triggers": {
     "onAppInstall": "/internal/triggers/on-app-install"
+  },
+  "scheduler": {
+    "tasks": {
+      "apply-damage": {
+        "endpoint": "/internal/scheduler/apply-damage",
+        "cron": "0 * * * *"
+      }
+    }
   },
   "scripts": {
     "dev": "vite build --watch",

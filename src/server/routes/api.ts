@@ -1,93 +1,46 @@
 import { Hono } from 'hono';
-import { context, redis, reddit } from '@devvit/web/server';
-import type {
-  DecrementResponse,
-  IncrementResponse,
-  InitResponse,
-} from '../../shared/api';
-
-type ErrorResponse = {
-  status: 'error';
-  message: string;
-};
+import type { ApiError, RunFinishRequest, RunStartRequest } from '../../shared/api';
+import { getInit, startRun, finishRun, RaidError } from '../core/raid';
 
 export const api = new Hono();
 
+function errorResponse(
+  c: { json: (body: ApiError, status?: number) => Response },
+  err: unknown,
+): Response {
+  if (err instanceof RaidError) {
+    const status = err.code === 'unauthenticated' ? 401 : 400;
+    return c.json({ error: err.message, code: err.code }, status);
+  }
+  console.error('Unexpected API error:', err);
+  return c.json({ error: 'Internal server error', code: 'internal' }, 500);
+}
+
 api.get('/init', async (c) => {
-  const { postId } = context;
-
-  if (!postId) {
-    console.error('API Init Error: postId not found in devvit context');
-    return c.json<ErrorResponse>(
-      {
-        status: 'error',
-        message: 'postId is required but missing from context',
-      },
-      400
-    );
-  }
-
   try {
-    const [count, username] = await Promise.all([
-      redis.get('count'),
-      reddit.getCurrentUsername(),
-    ]);
-
-    return c.json<InitResponse>({
-      type: 'init',
-      postId: postId,
-      count: count ? parseInt(count) : 0,
-      username: username ?? 'anonymous',
-    });
-  } catch (error) {
-    console.error(`API Init Error for post ${postId}:`, error);
-    let errorMessage = 'Unknown error during initialization';
-    if (error instanceof Error) {
-      errorMessage = `Initialization failed: ${error.message}`;
-    }
-    return c.json<ErrorResponse>(
-      { status: 'error', message: errorMessage },
-      400
-    );
+    const data = await getInit();
+    return c.json(data);
+  } catch (err) {
+    return errorResponse(c, err);
   }
 });
 
-api.post('/increment', async (c) => {
-  const { postId } = context;
-  if (!postId) {
-    return c.json<ErrorResponse>(
-      {
-        status: 'error',
-        message: 'postId is required',
-      },
-      400
-    );
+api.post('/runs/start', async (c) => {
+  try {
+    const body = await c.req.json<RunStartRequest>();
+    const data = await startRun(body);
+    return c.json(data, 201);
+  } catch (err) {
+    return errorResponse(c, err);
   }
-
-  const count = await redis.incrBy('count', 1);
-  return c.json<IncrementResponse>({
-    count,
-    postId,
-    type: 'increment',
-  });
 });
 
-api.post('/decrement', async (c) => {
-  const { postId } = context;
-  if (!postId) {
-    return c.json<ErrorResponse>(
-      {
-        status: 'error',
-        message: 'postId is required',
-      },
-      400
-    );
+api.post('/runs/finish', async (c) => {
+  try {
+    const body = await c.req.json<RunFinishRequest>();
+    const data = await finishRun(body);
+    return c.json(data);
+  } catch (err) {
+    return errorResponse(c, err);
   }
-
-  const count = await redis.incrBy('count', -1);
-  return c.json<DecrementResponse>({
-    count,
-    postId,
-    type: 'decrement',
-  });
 });
