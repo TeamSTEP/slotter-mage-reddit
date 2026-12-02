@@ -68,6 +68,7 @@ export type RunStartResponse = {
   currentShield: number;
   startHand: string[];
   bonusHand: string[];
+  streak: number;
 };
 
 export type RunOutcome = 'player-dead' | 'enemy-dead' | 'turn-limit';

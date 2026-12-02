@@ -73,6 +73,7 @@ test('startRun returns a run with boss state and injected hands', async () => {
     expect(run.currentShield).toBe(1000);
     expect(run.startHand).toEqual([]);
     expect(run.bonusHand).toEqual([]);
+    expect(run.streak).toBe(0);
   });
 });
 
@@ -123,8 +124,9 @@ test('finishRun updates streak on the first run of a day', async () => {
     let init = await getInit();
     expect(init.player!.streak).toBe(1);
 
-    // Second run the same day does not increment the streak.
+    // Second run the same day receives the persisted streak and does not increment it.
     const run2 = await startRun();
+    expect(run2.streak).toBe(1);
     await finish(run2.runId, 100);
     init = await getInit();
     expect(init.player!.streak).toBe(1);

@@ -20,6 +20,7 @@ const TOP_RANKS = 5;
 const DEFAULT_HP = 5000;
 const DEFAULT_SHIELD = 1000;
 const REALTIME_CHANNEL = 'raid_updates';
+const MAX_TURNS = 15;
 
 export class RaidError extends Error {
   constructor(
@@ -248,6 +249,7 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
     currentShield: raid.currentShield,
     startHand: player.startHand,
     bonusHand: player.bonusHand,
+    streak: player.streak,
   };
 }
 
