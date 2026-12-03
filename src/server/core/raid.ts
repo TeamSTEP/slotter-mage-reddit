@@ -3,6 +3,7 @@ import { T1, T3 } from '@devvit/shared-types/tid.js';
 import { context, redis, realtime, reddit } from '@devvit/web/server';
 import type {
   BossDefeatedEvent,
+  CarryOverResponse,
   DamageBoardEntry,
   InitResponse,
   LastBlowInfo,
@@ -214,11 +215,24 @@ const EMPTY_PLAYER: PlayerState = {
   startHand: [],
   bonusHand: [],
   totalDamage: 0,
+  lastRaidId: null,
 };
 
 async function readPlayer(userId: string): Promise<PlayerState> {
   const raw = await redis.get(keys.player(userId));
-  return raw ? (JSON.parse(raw) as PlayerState) : { ...EMPTY_PLAYER };
+  if (!raw) {
+    return { ...EMPTY_PLAYER };
+  }
+
+  const parsed = JSON.parse(raw) as Partial<PlayerState>;
+  return {
+    streak: typeof parsed.streak === 'number' ? parsed.streak : 0,
+    lastRunDay: typeof parsed.lastRunDay === 'string' ? parsed.lastRunDay : null,
+    startHand: Array.isArray(parsed.startHand) ? parsed.startHand : [],
+    bonusHand: Array.isArray(parsed.bonusHand) ? parsed.bonusHand : [],
+    totalDamage: typeof parsed.totalDamage === 'number' ? parsed.totalDamage : 0,
+    lastRaidId: typeof parsed.lastRaidId === 'string' ? parsed.lastRaidId : null,
+  };
 }
 
 async function writePlayer(userId: string, player: PlayerState): Promise<void> {
@@ -423,6 +437,34 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
 
   const player = await readPlayer(userId);
   const streak = effectiveStreak(player, new Date());
+
+  // Carry-over gate: when the player's previous raid is a different, defeated raid,
+  // resolve their bonus-hand carry-over before starting the new run.
+  if (player.lastRaidId && player.lastRaidId !== raid.raidId) {
+    const previousRaid = await readRaid(player.lastRaidId);
+    if (previousRaid && previousRaid.status === 'defeated') {
+      const eligible = streak >= 1 && (await hasDamageInRaid(player.lastRaidId, userId));
+      if (eligible) {
+        return {
+          runId: '',
+          bossId: raid.bossId,
+          currentHp: raid.currentHp,
+          currentShield: raid.currentShield,
+          startHand: player.startHand,
+          bonusHand: player.bonusHand,
+          streak,
+          carryOver: { cards: player.bonusHand },
+        };
+      }
+
+      // Broken streak, or no damage dealt to the defeated boss: lose all bonus cards.
+      player.bonusHand = [];
+    }
+  }
+
+  player.lastRaidId = raid.raidId;
+  await writePlayer(userId, player);
+
   const runId = `run_${randomUUID()}`;
   const run: RunRecord = {
     runId,
@@ -692,6 +734,47 @@ async function trySettleLethalRaid(
     settled: false,
     raid: latest ?? buildRaidSnapshot('', '', raidId),
   };
+}
+
+// Returns true when the player dealt any damage to the given raid (present in the
+// cumulative damage ledger with a non-zero total).
+async function hasDamageInRaid(raidId: string, userId: string): Promise<boolean> {
+  const raw = await redis.hGet(keys.ledger(raidId), userId);
+  if (!raw) {
+    return false;
+  }
+
+  const entry = parseLedgerEntry(raw);
+  return entry.hpDamage + entry.shieldDamage > 0;
+}
+
+// Collapses the player's bonus hand to the single chosen card so only that card
+// carries into the next raid. Consumes the transition so the follow-up startRun
+// does not re-trigger the carry-over prompt.
+export async function carryOver(cardId: string): Promise<CarryOverResponse> {
+  const userId = context.userId;
+  if (!userId) {
+    throw new RaidError('unauthenticated', 'Sign in required');
+  }
+  if (typeof cardId !== 'string' || cardId.length === 0) {
+    throw new RaidError('invalid-card', 'Card id is required');
+  }
+
+  const player = await readPlayer(userId);
+  if (!player.bonusHand || !player.bonusHand.includes(cardId)) {
+    throw new RaidError('invalid-card', 'Card is not in your bonus hand');
+  }
+
+  player.bonusHand = [cardId];
+  try {
+    const raid = await resolveRaidForContext();
+    player.lastRaidId = raid.raidId;
+  } catch {
+    // No active raid context; still collapse the hand.
+  }
+  await writePlayer(userId, player);
+
+  return { bonusHand: player.bonusHand };
 }
 
 export async function finishRun(body: RunFinishRequest): Promise<RunFinishResponse> {
