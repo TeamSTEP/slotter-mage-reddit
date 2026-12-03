@@ -7,24 +7,46 @@ export type BossDefeatedEvent = {
   eventId: string;
   raidId: string;
   bossId: string;
-  nextRaidId: string;
+  nextRaidId: string | null;
+  nextPostId: string | null;
   defeatedAt: string;
+};
+
+export type LastBlowInfo = {
+  userId: string;
+  username: string;
+  snoovatar: string | null;
+  damage: number;
+  turnsUsed: number;
+  at: string;
 };
 
 export type RaidSnapshot = {
   raidId: string;
   bossId: string;
-  // Live state, updated hourly by the scheduler. No hardcoded max: the
-  // game declares the initial values and the server tracks the rest.
+  // Committed state, updated on sync ticks and on early lethal settlement.
   currentHp: number;
   currentShield: number;
   initialHp: number;
   initialShield: number;
+  // Pending damage accumulated in the current window (not yet committed to currentHp/Shield).
+  pendingHp: number;
+  pendingShield: number;
   status: 'active' | 'defeated';
   postId: string;
   subredditName: string;
   lastAppliedAt: string;
   seeded: boolean;
+  defeatedAt: string | null;
+  lastBlow: LastBlowInfo | null;
+  nextPostId: string | null;
+  prevPostId: string | null;
+  finalizePending: boolean;
+};
+
+export type RaidTuning = {
+  syncIntervalMs: number;
+  turnBonusPoints: number;
 };
 
 export type PlayerState = {
@@ -37,7 +59,12 @@ export type PlayerState = {
 
 export type DamageBoardEntry = {
   username: string;
+  snoovatar: string | null;
+  hpDamage: number;
+  shieldDamage: number;
   damage: number;
+  bestTurns: number;
+  score: number;
 };
 
 export type InitResponse = {
@@ -49,9 +76,11 @@ export type InitResponse = {
   latestDefeat: BossDefeatedEvent | null;
   realtimeChannel: string;
   nextApplyAt: string;
+  tuning: RaidTuning;
   damageBoard: {
     participants: number;
     top5: DamageBoardEntry[];
+    all: DamageBoardEntry[];
   };
 };
 
@@ -90,6 +119,7 @@ export type RunFinishRequest = {
   outcome: RunOutcome;
   startHand: string[];
   bonusHand: string[];
+  turnsUsed?: number;
 };
 
 export type RunFinishResponse = {
@@ -98,6 +128,10 @@ export type RunFinishResponse = {
   bestDamage: number;
   currentHp: number;
   currentShield: number;
+  pendingHp: number;
+  pendingShield: number;
+  raidStatus: 'active' | 'defeated';
+  killedBoss: boolean;
   /** Player's streak after this finish. Unchanged for duplicate and raid-closed. */
   streak: number;
   /** Player's lifetime damage after this finish. */
@@ -119,6 +153,7 @@ export type RunFinishedEvent = {
   outcome: RunOutcome;
   startHand: string[];
   bonusHand: string[];
+  turnsUsed?: number;
 };
 
 // Unity -> host: the player left the run-end screen. The host should close the

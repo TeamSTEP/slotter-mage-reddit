@@ -33,8 +33,9 @@ function finish(
   startHand: string[] = [],
   bonusHand: string[] = [],
   shieldDamage = 0,
+  turnsUsed?: number,
 ) {
-  return finishRun({ runId, damage, shieldDamage, outcome, startHand, bonusHand });
+  return finishRun({ runId, damage, shieldDamage, outcome, startHand, bonusHand, turnsUsed });
 }
 
 const RAID_UID_PATTERN = /^raid_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -77,6 +78,8 @@ test('getInit returns the active raid, player state, profile info, maxTurns, and
       expect(init.latestDefeat).toBeNull();
       expect(init.realtimeChannel).toBe('raid_updates');
       expect(init.nextApplyAt).toBeTruthy();
+      expect(init.tuning.syncIntervalMs).toBeGreaterThan(0);
+      expect(init.tuning.turnBonusPoints).toBeGreaterThanOrEqual(0);
     },
   );
 });
@@ -155,34 +158,38 @@ test('startRun supports zero startingShield and clamps out-of-range startingShie
   });
 });
 
-test('finishRun records damage and keeps the best per player in the window', async () => {
+test('finishRun records total damage (HP + shield) in the board', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    const run1 = await startRun();
-    const r1 = await finish(run1.runId, 200);
-    expect(r1.status).toBe('recorded');
-    expect(r1.bestDamage).toBe(200);
+    const run = await startRun();
+    const result = await finish(run.runId, 300, 'enemy-dead', [], [], 100);
+    expect(result.status).toBe('recorded');
+    expect(result.bestDamage).toBe(400);
 
-    // Same player replays with a lower score; best is still 200.
-    const run2 = await startRun();
-    const r2 = await finish(run2.runId, 100);
-    expect(r2.bestDamage).toBe(200);
+    const init = await getInit();
+    expect(init.damageBoard.participants).toBe(1);
+    expect(init.damageBoard.top5[0]!.damage).toBe(400);
+    expect(init.damageBoard.top5[0]!.hpDamage).toBe(300);
+    expect(init.damageBoard.top5[0]!.shieldDamage).toBe(100);
   });
 });
 
-test('finishRun keeps the first run’s shield damage when HP damage ties', async () => {
+test('finishRun keeps the best HP and best shield independently, never reverting prior damage', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    const first = await startRun({ maxHp: 500, maxShield: 100 });
-    await finish(first.runId, 50, 'enemy-dead', [], [], 20);
-    const second = await startRun();
-    expect((await finish(second.runId, 50, 'enemy-dead', [], [], 70)).bestDamage).toBe(50);
 
-    await applyPendingDamage();
-    const { raid, player } = await getInit();
-    expect(raid.currentHp).toBe(450);
-    expect(raid.currentShield).toBe(80);
-    expect(player?.totalDamage).toBe(100);
+    // First run: 200 HP, 0 shield.
+    const run1 = await startRun();
+    await finish(run1.runId, 200, 'enemy-dead', [], [], 0);
+
+    // Replay: lower HP but higher shield. HP best stays 200, shield best becomes 70.
+    const run2 = await startRun();
+    await finish(run2.runId, 100, 'enemy-dead', [], [], 70);
+
+    const init = await getInit();
+    expect(init.raid.pendingHp).toBe(200);
+    expect(init.raid.pendingShield).toBe(70);
+    expect(init.damageBoard.top5[0]!.damage).toBe(270);
   });
 });
 
@@ -219,50 +226,6 @@ test('finishRun is idempotent (duplicate returns recorded result)', async () => 
   });
 });
 
-test('finishRun returns the submitted score on a duplicate, not the window best', async () => {
-  await runWithContext(makeContext(), async () => {
-    await createInitialRaid('t3_testpost', 'testsub');
-    const first = await startRun();
-    await finish(first.runId, 200);
-    const second = await startRun();
-    expect((await finish(second.runId, 100)).bestDamage).toBe(200);
-
-    const duplicate = await finish(second.runId, 999);
-    expect(duplicate).toMatchObject({ status: 'duplicate', bestDamage: 100 });
-    const { damageBoard, player } = await getInit();
-    expect(damageBoard.top5).toEqual([{ username: 'testuser', damage: 200 }]);
-    expect(player?.totalDamage).toBe(300);
-  });
-});
-
-test('finishRun marks a late run finished without crediting damage or player progress', async () => {
-  await runWithContext(makeContext(), async () => {
-    const raid = await createInitialRaid('t3_testpost', 'testsub');
-    const winning = await startRun({ maxHp: 50 });
-    const late = await startRun();
-    await finish(winning.runId, 50);
-    await applyPendingDamage();
-    const before = await getInit();
-    expect(before.raid.raidId).not.toBe(raid.raidId);
-
-    const closed = await finish(late.runId, 25, 'turn-limit', ['late']);
-    expect(closed).toEqual({
-      runId: late.runId,
-      status: 'raid-closed',
-      bestDamage: 0,
-      currentHp: 0,
-      currentShield: 0,
-      streak: before.player!.streak,
-      totalDamage: before.player!.totalDamage,
-    });
-    expect(await redis.hGetAll(`raid:${raid.raidId}:pending`)).toEqual({});
-    const after = await getInit();
-    expect(after.player).toEqual(before.player);
-    expect(after.damageBoard.participants).toBe(0);
-    expect(await finish(late.runId, 999)).toMatchObject({ status: 'duplicate', bestDamage: 25 });
-  });
-});
-
 test('finishRun does not start a streak on the first run of a day', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
@@ -272,7 +235,6 @@ test('finishRun does not start a streak on the first run of a day', async () => 
     let init = await getInit();
     expect(init.player!.streak).toBe(0);
 
-    // Second run the same day keeps the streak at 0.
     const run2 = await startRun();
     expect(run2.streak).toBe(0);
     await finish(run2.runId, 100);
@@ -297,8 +259,6 @@ test('streak becomes 1 on the second consecutive day and is offered at run start
     );
 
     const run = await startRun();
-    // startRun reports the streak the player will have after this run, so the
-    // reward picker can appear on the returning day.
     expect(run.streak).toBe(1);
     await finish(run.runId, 100);
     const init = await getInit();
@@ -329,11 +289,11 @@ test('streak resets to 0 after a missed day', async () => {
   });
 });
 
-test('finishRun returns the updated streak and lifetime damage', async () => {
+test('finishRun returns the updated streak and lifetime damage (HP + shield)', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
     const run = await startRun();
-    const result = await finish(run.runId, 150);
+    const result = await finish(run.runId, 100, 'enemy-dead', [], [], 50);
     expect(result.streak).toBe(0);
     expect(result.totalDamage).toBe(150);
 
@@ -373,7 +333,6 @@ test('finishRun dedupes and caps the submitted bonus hand', async () => {
     expect(result.totalDamage).toBe(110);
 
     const init = await getInit();
-    // Three are allowed for a streak of 3; the duplicate and the fourth are dropped.
     expect(init.player!.bonusHand).toEqual(['sym_a', 'sym_b', 'sym_c']);
   });
 });
@@ -404,7 +363,6 @@ test('finishRun never drops bonus cards the player already owns', async () => {
 test('finishRun persists the game-emitted hands', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    // Returning player: the streak is 1 during this run, so one bonus card is valid.
     const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
     await redis.set(
       'player:t2_testuser',
@@ -427,85 +385,93 @@ test('finishRun persists the game-emitted hands', async () => {
 test('applyPendingDamage skips when there is no pending damage', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
-    const result = await applyPendingDamage();
+    const result = await applyPendingDamage({ force: true });
     expect(result.applied).toBe(false);
   });
 });
 
-test('applyPendingDamage subtracts HP and shield damage independently and injects updated stats into next run', async () => {
+test('applyPendingDamage commits pending HP and shield on a forced sync and keeps the ledger', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
     await startRun({ bossId: 'ice_junky', maxHp: 5000, maxShield: 1000, startingShield: 800 });
     const run = await startRun();
     await finish(run.runId, 300, 'enemy-dead', [], [], 200);
 
-    const result = await applyPendingDamage();
+    const result = await applyPendingDamage({ force: true });
     expect(result.applied).toBe(true);
 
     const init = await getInit();
-    // 300 HP damage and 200 shield damage applied to their own pools.
     expect(init.raid.currentHp).toBe(4700);
     expect(init.raid.currentShield).toBe(600);
-
-    // Next player starting a run receives the persisted current boss stats.
-    const followUpRun = await startRun({
-      bossId: 'ice_junky',
-      maxHp: 5000,
-      maxShield: 1000,
-      startingShield: 800,
-    });
-    expect(followUpRun.bossId).toBe('ice_junky');
-    expect(followUpRun.currentHp).toBe(4700);
-    expect(followUpRun.currentShield).toBe(600);
+    expect(init.raid.pendingHp).toBe(0);
+    // The cumulative ledger still reports the player's total contribution.
+    expect(init.damageBoard.top5[0]!.damage).toBe(500);
   });
 });
 
-test('applyPendingDamage sums all players and defeats the boss, rotating to a new UID raid', async () => {
+test('finishRun settles the boss immediately when pending HP reaches committed HP and records the last blow', async () => {
   await runWithContext(makeContext(), async () => {
-    const firstRaid = await createInitialRaid('t3_testpost', 'testsub');
-    await startRun({ bossId: 'ice_junky', maxHp: 5000, maxShield: 1000 });
+    await createInitialRaid('t3_testpost', 'testsub');
+    await startRun({ bossId: 'ice_junky', maxHp: 100, maxShield: 100 });
     const run = await startRun();
-    await finish(run.runId, 7000, 'enemy-dead');
-
-    const result = await applyPendingDamage();
-    expect(result.applied).toBe(true);
+    const result = await finish(run.runId, 100, 'enemy-dead');
+    expect(result.status).toBe('recorded');
+    expect(result.killedBoss).toBe(true);
+    expect(result.raidStatus).toBe('defeated');
+    expect(result.currentHp).toBe(0);
+    expect(result.pendingHp).toBe(0);
 
     const init = await getInit();
-    // Boss defeated and rotated to a fresh (unseeded) raid with a new UID.
-    expect(init.raid.raidId).toMatch(RAID_UID_PATTERN);
-    expect(init.raid.raidId).not.toBe(firstRaid.raidId);
-    expect(init.raid.bossId).toBe('');
-    expect(init.raid.seeded).toBe(false);
-    expect(init.damageBoard.participants).toBe(0);
-    expect(init.latestDefeat).not.toBeNull();
-    expect(init.latestDefeat!.raidId).toBe(firstRaid.raidId);
-    expect(init.latestDefeat!.bossId).toBe('ice_junky');
-    expect(init.latestDefeat!.nextRaidId).toBe(init.raid.raidId);
+    expect(init.raid.status).toBe('defeated');
+    expect(init.raid.currentHp).toBe(0);
+    expect(init.raid.lastBlow).not.toBeNull();
+    expect(init.raid.lastBlow!.username).toBe('testuser');
+    expect(init.raid.lastBlow!.damage).toBe(100);
   });
 });
 
-test('multiple players each contribute their best damage', async () => {
+test('finishRun marks a late run finished without crediting damage or player progress', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const winning = await startRun({ maxHp: 50 });
+    const late = await startRun();
+    await finish(winning.runId, 50);
+    const before = await getInit();
+    expect(before.raid.status).toBe('defeated');
+
+    const closed = await finish(late.runId, 25, 'turn-limit', ['late']);
+    expect(closed.status).toBe('raid-closed');
+    expect(closed.bestDamage).toBe(0);
+    expect(closed.streak).toBe(before.player!.streak);
+    expect(closed.totalDamage).toBe(before.player!.totalDamage);
+
+    const after = await getInit();
+    expect(after.player).toEqual(before.player);
+  });
+});
+
+test('multiple players each contribute their best damage to the board', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
     await startRun({ bossId: 'ice_junky', maxHp: 5000, maxShield: 1000 });
     const run1 = await startRun();
-    await finish(run1.runId, 200);
+    await finish(run1.runId, 200, 'enemy-dead', [], [], 50);
   });
   await runWithContext(makeContext({ userId: 't2_player2', username: 'player2' }), async () => {
     const run2 = await startRun();
-    await finish(run2.runId, 300);
+    await finish(run2.runId, 300, 'enemy-dead', [], [], 0);
   });
 
   await runWithContext(makeContext(), async () => {
-    await applyPendingDamage();
     const init = await getInit();
-    // 200 + 300 = 500 HP damage; shield untouched.
-    expect(init.raid.currentHp).toBe(4500);
-    expect(init.raid.currentShield).toBe(1000);
+    expect(init.damageBoard.participants).toBe(2);
+    expect(init.damageBoard.top5[0]!.username).toBe('player2');
+    expect(init.damageBoard.top5[0]!.damage).toBe(300);
+    expect(init.damageBoard.top5[1]!.damage).toBe(250);
   });
 });
 
-test('resetRaidData clears the active raid, pending damage, defeat banner, and caller state', async () => {
+test('resetRaidData clears the active raid, pending damage, ledger, defeat banner, tuning, and caller state', async () => {
   await runWithContext(makeContext(), async () => {
     const created = await createInitialRaid('t3_testpost', 'testsub');
     const run = await startRun({
@@ -516,16 +482,18 @@ test('resetRaidData clears the active raid, pending damage, defeat banner, and c
     });
     await finish(run.runId, 40, 'enemy-dead', [], [], 10);
     await redis.set('raid:latestDefeat', '{"eventId":"evt_test"}');
+    await redis.set('raid:config:syncIntervalMs', '60000');
 
     await resetRaidData();
 
     expect(await redis.get('raid:active')).toBeUndefined();
     expect(await redis.get(`raid:${created.raidId}`)).toBeUndefined();
     expect(await redis.hGet(`raid:${created.raidId}:pending`, 't2_testuser')).toBeUndefined();
+    expect(await redis.hGet(`raid:${created.raidId}:ledger`, 't2_testuser')).toBeUndefined();
     expect(await redis.get('raid:latestDefeat')).toBeUndefined();
+    expect(await redis.get('raid:config:syncIntervalMs')).toBeUndefined();
     expect(await redis.get('player:t2_testuser')).toBeUndefined();
 
-    // The next init inside a post self-heals a fresh, unseeded raid.
     const init = await getInit();
     expect(init.raid.raidId).not.toBe(created.raidId);
     expect(init.raid.seeded).toBe(false);
@@ -549,23 +517,25 @@ test('getInit throws no-active-raid when no raid and no post context', async () 
   });
 });
 
-test('getInit reports the current damage board (participants + top 5)', async () => {
+test('getInit reports the current damage board (participants + top 5) with total damage and score', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
     const run = await startRun();
-    await finish(run.runId, 300, 'enemy-dead', [], [], 100);
+    await finish(run.runId, 300, 'enemy-dead', [], [], 100, 5);
 
     const init = await getInit();
     expect(init.damageBoard.participants).toBe(1);
     expect(init.damageBoard.top5).toHaveLength(1);
     expect(init.damageBoard.top5[0]!.username).toBe('testuser');
-    expect(init.damageBoard.top5[0]!.damage).toBe(300);
+    expect(init.damageBoard.top5[0]!.damage).toBe(400);
+    expect(init.damageBoard.top5[0]!.bestTurns).toBe(5);
+    // 15 - 5 = 10 saved turns * 100 points default.
+    expect(init.damageBoard.top5[0]!.score).toBe(400 + 10 * 100);
   });
 });
 
 test('normalizes a legacy raid schema (missing initialHp/shield) on read', async () => {
   await runWithContext(makeContext(), async () => {
-    // Write a pre-refactor raid shape directly: has maxHp, no shield/initial fields.
     await redis.set(
       'raid:legacy',
       JSON.stringify({

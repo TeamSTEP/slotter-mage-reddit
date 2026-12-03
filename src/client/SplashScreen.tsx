@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { context, requestExpandedMode } from '@devvit/web/client';
-import type { InitResponse } from '../shared/api';
+import { context, navigateTo, requestExpandedMode } from '@devvit/web/client';
+import type { DamageBoardEntry, InitResponse } from '../shared/api';
 
 type SplashState =
   | { status: 'loading' }
@@ -33,6 +33,29 @@ const Bar = ({ label, current, max }: { label: string; current: number; max: num
   );
 };
 
+const Snoo = ({ url }: { url: string | null }) =>
+  url ? (
+    <img src={url} alt="" className="w-4 h-4 rounded-full object-cover inline-block" />
+  ) : null;
+
+const BoardRow = ({ entry, rank }: { entry: DamageBoardEntry; rank: number }) => (
+  <li className="flex items-center justify-between gap-2 text-xs">
+    <span className="text-gray-300 flex items-center gap-1">
+      <Snoo url={entry.snoovatar} />
+      {rank}. u/{entry.username}
+    </span>
+    <span className="text-orange-300 font-mono">
+      {Math.round(entry.damage)} dmg · {entry.bestTurns}t · {Math.round(entry.score)} pts
+    </span>
+  </li>
+);
+
+function nextPostUrl(init: InitResponse): string | null {
+  const { nextPostId, subredditName } = init.raid;
+  if (!nextPostId) return null;
+  return `https://reddit.com/r/${subredditName}/comments/${nextPostId}`;
+}
+
 export const SplashScreen = () => {
   const [state, setState] = useState<SplashState>({ status: 'loading' });
   const [now, setNow] = useState(() => Date.now());
@@ -64,11 +87,10 @@ export const SplashScreen = () => {
     };
 
     void load();
-    // The board shows the current, still-open damage window, so it has to be
-    // re-read while the inline post is visible; hidden instances cost nothing.
+    // Refresh frequently so the board and pending damage stay near real-time.
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void load();
-    }, 30_000);
+    }, 5_000);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') void load();
     };
@@ -89,6 +111,8 @@ export const SplashScreen = () => {
 
   const init = state.status === 'ready' ? state.init : null;
   const remainingMs = init ? new Date(init.nextApplyAt).getTime() - now : 0;
+  const defeated = init?.raid.status === 'defeated';
+  const nextUrl = init ? nextPostUrl(init) : null;
 
   return (
     <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-gray-950 text-white p-4">
@@ -110,10 +134,27 @@ export const SplashScreen = () => {
             <p className="text-sm text-gray-400">A new raid boss awaits the first challenger!</p>
           )}
 
-          <p className="text-xs text-gray-400">
-            Damage applies in:{' '}
-            <span className="text-orange-300 font-mono">{formatCountdown(remainingMs)}</span>
-          </p>
+          {defeated && init.raid.lastBlow && (
+            <p className="text-sm text-red-400">
+              Defeated by u/{init.raid.lastBlow.username}!
+            </p>
+          )}
+
+          {!defeated && init.raid.pendingHp > 0 && (
+            <p className="text-xs text-gray-400">
+              <span className="text-orange-300 font-mono">
+                {Math.round(init.raid.pendingHp)}
+              </span>{' '}
+              HP pending this window
+            </p>
+          )}
+
+          {!defeated && (
+            <p className="text-xs text-gray-400">
+              Damage applies in:{' '}
+              <span className="text-orange-300 font-mono">{formatCountdown(remainingMs)}</span>
+            </p>
+          )}
 
           {init.player && (
             <p className="text-xs text-gray-500">
@@ -124,18 +165,13 @@ export const SplashScreen = () => {
           <div className="pt-2 border-t border-gray-700 text-left space-y-2">
             <p className="text-xs text-gray-400">
               <span className="text-white font-semibold">{init.damageBoard.participants}</span>{' '}
-              mage{init.damageBoard.participants === 1 ? '' : 's'} dealt damage this hour
+              mage{init.damageBoard.participants === 1 ? '' : 's'} dealt damage this raid
             </p>
 
             {init.damageBoard.top5.length > 0 && (
               <ol className="space-y-1">
                 {init.damageBoard.top5.map((entry, i) => (
-                  <li key={entry.username} className="flex justify-between text-xs">
-                    <span className="text-gray-300">
-                      {i + 1}. u/{entry.username}
-                    </span>
-                    <span className="text-orange-300 font-mono">{Math.round(entry.damage)} dmg</span>
-                  </li>
+                  <BoardRow key={entry.username} entry={entry} rank={i + 1} />
                 ))}
               </ol>
             )}
@@ -143,12 +179,23 @@ export const SplashScreen = () => {
         </div>
       )}
 
-      <button
-        className="mt-4 bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 px-8 rounded-full text-lg transition-colors"
-        onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
-      >
-        Play
-      </button>
+      {!defeated && (
+        <button
+          className="mt-4 bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 px-8 rounded-full text-lg transition-colors"
+          onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
+        >
+          Play
+        </button>
+      )}
+
+      {defeated && nextUrl && (
+        <button
+          className="mt-4 bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 px-8 rounded-full text-lg transition-colors"
+          onClick={() => navigateTo(nextUrl)}
+        >
+          Next raid →
+        </button>
+      )}
     </div>
   );
 };

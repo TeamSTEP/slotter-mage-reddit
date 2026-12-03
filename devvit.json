@@ -30,6 +30,13 @@
         "endpoint": "/internal/menu/post-create"
       },
       {
+        "label": "Raid tuning",
+        "description": "Adjust the damage sync interval and turn bonus points",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/raid-tuning"
+      },
+      {
         "label": "Reset raid data",
         "description": "Clear the active raid, pending damage, and your player state",
         "location": "subreddit",
@@ -46,6 +53,9 @@
       }
     ]
   },
+  "forms": {
+    "raidTuningForm": "/internal/form/raid-tuning-submit"
+  },
   "triggers": {
     "onAppInstall": "/internal/triggers/on-app-install"
   },
@@ -53,7 +63,7 @@
     "tasks": {
       "apply-damage": {
         "endpoint": "/internal/scheduler/apply-damage",
-        "cron": "0 * * * *"
+        "cron": "* * * * *"
       }
     }
   },

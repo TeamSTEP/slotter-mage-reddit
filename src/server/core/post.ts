@@ -1,8 +1,7 @@
 import { reddit } from '@devvit/web/server';
 
-// TODO: make new game posts per boss
-export const createPost = async () => {
+export const createPost = async (title = 'Slotter Mage') => {
   return await reddit.submitCustomPost({
-    title: 'Slotter Mage',
+    title,
   });
 };
