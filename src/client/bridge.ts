@@ -1,8 +1,9 @@
-import type { ReadyEvent, RunFinishedEvent } from '../shared/api';
+import type { ExitRequestedEvent, ReadyEvent, RunFinishedEvent } from '../shared/api';
 
 export type BridgeHandlers = {
   onReady: (payload: ReadyEvent) => void;
   onRunFinished: (payload: RunFinishedEvent) => void;
+  onExitRequested: (payload: ExitRequestedEvent) => void;
 };
 
 declare global {
@@ -27,9 +28,9 @@ function dispatch(eventName: string, jsonPayload: string): void {
     payload = JSON.parse(jsonPayload);
   } catch {
     // Malformed payload. 'ready' tolerates an empty object, but a run result must
-    // never be fabricated, so runFinished is dropped below.
-    if (eventName === 'runFinished') {
-      console.warn('[bridge] dropping runFinished with an unparseable payload');
+    // never be fabricated, so runFinished and exitRequested are dropped below.
+    if (eventName === 'runFinished' || eventName === 'exitRequested') {
+      console.warn(`[bridge] dropping ${eventName} with an unparseable payload`);
       return;
     }
   }
@@ -40,6 +41,9 @@ function dispatch(eventName: string, jsonPayload: string): void {
       break;
     case 'runFinished':
       handlers.onRunFinished(payload as RunFinishedEvent);
+      break;
+    case 'exitRequested':
+      handlers.onExitRequested(payload as ExitRequestedEvent);
       break;
     default:
       console.warn(`[bridge] unhandled Unity event: ${eventName}`);
