@@ -263,20 +263,69 @@ test('finishRun marks a late run finished without crediting damage or player pro
   });
 });
 
-test('finishRun updates streak on the first run of a day', async () => {
+test('finishRun does not start a streak on the first run of a day', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
     const run = await startRun();
+    expect(run.streak).toBe(0);
     await finish(run.runId, 100);
     let init = await getInit();
-    expect(init.player!.streak).toBe(1);
+    expect(init.player!.streak).toBe(0);
 
-    // Second run the same day receives the persisted streak and does not increment it.
+    // Second run the same day keeps the streak at 0.
     const run2 = await startRun();
-    expect(run2.streak).toBe(1);
+    expect(run2.streak).toBe(0);
     await finish(run2.runId, 100);
     init = await getInit();
+    expect(init.player!.streak).toBe(0);
+  });
+});
+
+test('streak becomes 1 on the second consecutive day and is offered at run start', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await redis.set(
+      'player:t2_testuser',
+      JSON.stringify({
+        streak: 0,
+        lastRunDay: yesterday,
+        startHand: [],
+        bonusHand: [],
+        totalDamage: 0,
+      }),
+    );
+
+    const run = await startRun();
+    // startRun reports the streak the player will have after this run, so the
+    // reward picker can appear on the returning day.
+    expect(run.streak).toBe(1);
+    await finish(run.runId, 100);
+    const init = await getInit();
     expect(init.player!.streak).toBe(1);
+  });
+});
+
+test('streak resets to 0 after a missed day', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    await redis.set(
+      'player:t2_testuser',
+      JSON.stringify({
+        streak: 4,
+        lastRunDay: twoDaysAgo,
+        startHand: [],
+        bonusHand: [],
+        totalDamage: 0,
+      }),
+    );
+
+    const run = await startRun();
+    expect(run.streak).toBe(0);
+    await finish(run.runId, 100);
+    const init = await getInit();
+    expect(init.player!.streak).toBe(0);
   });
 });
 
@@ -285,13 +334,13 @@ test('finishRun returns the updated streak and lifetime damage', async () => {
     await createInitialRaid('t3_testpost', 'testsub');
     const run = await startRun();
     const result = await finish(run.runId, 150);
-    expect(result.streak).toBe(1);
+    expect(result.streak).toBe(0);
     expect(result.totalDamage).toBe(150);
 
     const duplicate = await finish(run.runId, 999);
     expect(duplicate).toMatchObject({
       status: 'duplicate',
-      streak: 1,
+      streak: 0,
       totalDamage: 150,
     });
   });
@@ -355,6 +404,18 @@ test('finishRun never drops bonus cards the player already owns', async () => {
 test('finishRun persists the game-emitted hands', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
+    // Returning player: the streak is 1 during this run, so one bonus card is valid.
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await redis.set(
+      'player:t2_testuser',
+      JSON.stringify({
+        streak: 0,
+        lastRunDay: yesterday,
+        startHand: [],
+        bonusHand: [],
+        totalDamage: 0,
+      }),
+    );
     const run = await startRun();
     await finish(run.runId, 100, 'enemy-dead', ['symbol_fire', 'symbol_leaf'], ['symbol_thorn']);
     const init = await getInit();
