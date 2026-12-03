@@ -55,6 +55,8 @@ export type PlayerState = {
   startHand: string[];
   bonusHand: string[];
   totalDamage: number;
+  /** The raid the player last started a run in; used to detect a raid transition for carry-over. */
+  lastRaidId: string | null;
 };
 
 export type DamageBoardEntry = {
@@ -108,6 +110,16 @@ export type RunStartResponse = {
   startHand: string[];
   bonusHand: string[];
   streak: number;
+  /** Present when the player must choose one bonus card to carry over before the run starts. */
+  carryOver?: { cards: string[] };
+};
+
+export type CarryOverRequest = {
+  cardId: string;
+};
+
+export type CarryOverResponse = {
+  bonusHand: string[];
 };
 
 export type RunOutcome = 'player-dead' | 'enemy-dead' | 'turn-limit';
@@ -163,4 +175,15 @@ export type ExitRequestedEvent = {
   damage: number;
   shieldDamage: number;
   outcome: RunOutcome;
+};
+
+// Host -> Unity: ask the player to choose one bonus card to carry over.
+export type CarryOverPromptPayload = {
+  cards: string[];
+  streak: number;
+};
+
+// Unity -> host: the player chose which bonus card to keep.
+export type CarryOverSelectedEvent = {
+  cardId: string;
 };

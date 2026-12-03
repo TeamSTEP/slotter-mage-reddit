@@ -10,6 +10,7 @@ import {
   getInit,
   applyPendingDamage,
   resetRaidData,
+  carryOver,
 } from './raid';
 
 const test = createDevvitTest();
@@ -555,5 +556,121 @@ test('normalizes a legacy raid schema (missing initialHp/shield) on read', async
     expect(init.raid.initialHp).toBe(5000);
     expect(init.raid.currentShield).toBe(1000);
     expect(init.raid.initialShield).toBe(1000);
+  });
+});
+
+function seedPlayer(player: Record<string, unknown>) {
+  return redis.set('player:t2_testuser', JSON.stringify(player));
+}
+
+function seedDefeatedRaid(raidId: string) {
+  return redis.set(
+    `raid:${raidId}`,
+    JSON.stringify({
+      raidId,
+      bossId: 'ice_junky',
+      currentHp: 0,
+      currentShield: 0,
+      initialHp: 100,
+      initialShield: 100,
+      pendingHp: 0,
+      pendingShield: 0,
+      status: 'defeated',
+      postId: 't3_oldpost',
+      subredditName: 'testsub',
+      lastAppliedAt: new Date().toISOString(),
+      seeded: true,
+      defeatedAt: new Date().toISOString(),
+      lastBlow: null,
+      nextPostId: null,
+      prevPostId: null,
+      finalizePending: false,
+    }),
+  );
+}
+
+function seedDamageLedger(raidId: string) {
+  return redis.hSet(`raid:${raidId}:ledger`, {
+    t2_testuser: JSON.stringify({ username: 'testuser', snoovatar: null, hpDamage: 60, shieldDamage: 40, bestTurns: 5 }),
+  });
+}
+
+test('startRun returns a carry-over prompt when transitioning from a defeated raid with damage and an unbroken streak', async () => {
+  await runWithContext(makeContext(), async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await seedPlayer({
+      streak: 0,
+      lastRunDay: yesterday,
+      startHand: [],
+      bonusHand: ['sym_a', 'sym_b', 'sym_c'],
+      totalDamage: 100,
+      lastRaidId: 'raid_old',
+    });
+    await seedDefeatedRaid('raid_old');
+    await seedDamageLedger('raid_old');
+    await createInitialRaid('t3_testpost', 'testsub');
+
+    const run = await startRun();
+    expect(run.runId).toBe('');
+    expect(run.carryOver).toEqual({ cards: ['sym_a', 'sym_b', 'sym_c'] });
+
+    const result = await carryOver('sym_b');
+    expect(result.bonusHand).toEqual(['sym_b']);
+
+    const next = await startRun();
+    expect(next.carryOver).toBeUndefined();
+    expect(next.runId).toBeTruthy();
+    expect(next.bonusHand).toEqual(['sym_b']);
+  });
+});
+
+test('startRun clears the bonus hand when the streak broke at the transition', async () => {
+  await runWithContext(makeContext(), async () => {
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    await seedPlayer({
+      streak: 4,
+      lastRunDay: twoDaysAgo,
+      startHand: [],
+      bonusHand: ['sym_a', 'sym_b'],
+      totalDamage: 100,
+      lastRaidId: 'raid_old',
+    });
+    await seedDefeatedRaid('raid_old');
+    await seedDamageLedger('raid_old');
+    await createInitialRaid('t3_testpost', 'testsub');
+
+    const run = await startRun();
+    expect(run.carryOver).toBeUndefined();
+    expect(run.runId).toBeTruthy();
+
+    const player = JSON.parse((await redis.get('player:t2_testuser')) as string) as {
+      bonusHand: string[];
+    };
+    expect(player.bonusHand).toEqual([]);
+  });
+});
+
+test('startRun clears the bonus hand when the player dealt no damage to the defeated boss', async () => {
+  await runWithContext(makeContext(), async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await seedPlayer({
+      streak: 0,
+      lastRunDay: yesterday,
+      startHand: [],
+      bonusHand: ['sym_a'],
+      totalDamage: 0,
+      lastRaidId: 'raid_old',
+    });
+    await seedDefeatedRaid('raid_old');
+    await createInitialRaid('t3_testpost', 'testsub');
+
+    const run = await startRun();
+    expect(run.carryOver).toBeUndefined();
+    expect(run.runId).toBeTruthy();
+
+    const player = JSON.parse((await redis.get('player:t2_testuser')) as string) as {
+      bonusHand: string[];
+    };
+    expect(player.bonusHand).toEqual([]);
   });
 });

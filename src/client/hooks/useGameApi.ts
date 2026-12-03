@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { connectRealtime } from '@devvit/web/client';
 import type {
   BossDefeatedEvent,
+  CarryOverPromptPayload,
+  CarryOverResponse,
+  CarryOverSelectedEvent,
   ExitRequestedEvent,
   InitResponse,
   PlayerProfilePayload,
@@ -60,6 +63,7 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
     finished: null,
   });
   const [readyPayload, setReadyPayload] = useState<ReadyEvent | null>(null);
+  const readyPayloadRef = useRef<ReadyEvent | null>(null);
   const runStartedRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenEventsRef = useRef(new Set<string>());
@@ -98,6 +102,41 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
         const run = await apiFetch<RunStartResponse>('/runs/start', {
           method: 'POST',
           body: JSON.stringify(payload),
+        });
+        if (run.carryOver) {
+          const prompt: CarryOverPromptPayload = {
+            cards: run.carryOver.cards,
+            streak: run.streak,
+          };
+          sendMessage('CarryOverPrompt', JSON.stringify(prompt));
+          return;
+        }
+        sendMessage('BeginRun', JSON.stringify(run));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to start run');
+      }
+    },
+    [sendMessage, showToast],
+  );
+
+  const handleCarryOverSelected = useCallback(
+    async (payload: CarryOverSelectedEvent) => {
+      try {
+        await apiFetch<CarryOverResponse>('/runs/carry-over', {
+          method: 'POST',
+          body: JSON.stringify({ cardId: payload.cardId }),
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to carry over card');
+        return;
+      }
+
+      const ready = readyPayloadRef.current;
+      if (!ready) return;
+      try {
+        const run = await apiFetch<RunStartResponse>('/runs/start', {
+          method: 'POST',
+          body: JSON.stringify(ready),
         });
         sendMessage('BeginRun', JSON.stringify(run));
       } catch (err) {
@@ -149,11 +188,15 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
   // Route Unity's outbound events to the server, and the responses back to Unity.
   useEffect(() => {
     setBridgeHandlers({
-      onReady: (payload) => setReadyPayload(payload),
+      onReady: (payload) => {
+        readyPayloadRef.current = payload;
+        setReadyPayload(payload);
+      },
       onRunFinished: (payload) => handleRunFinished(payload),
       onExitRequested: (payload) => void handleExitRequested(payload),
+      onCarryOverSelected: (payload) => void handleCarryOverSelected(payload),
     });
-  }, [handleRunFinished, handleExitRequested]);
+  }, [handleRunFinished, handleExitRequested, handleCarryOverSelected]);
 
   // Wait for both /api/init and Unity's ready event so SetPlayerProfile (including
   // the server-defined maxTurns) is always delivered before BeginRun.
