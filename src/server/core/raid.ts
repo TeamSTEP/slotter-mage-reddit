@@ -370,6 +370,7 @@ function updatePlayerAfterRun(
   };
 }
 
+// TODO: is this needed if the game client handles the hand pooling? Or better for security to keep it server-side?
 function countValidIds(ids: string[] | undefined): number {
   if (!ids) {
     return 0;
