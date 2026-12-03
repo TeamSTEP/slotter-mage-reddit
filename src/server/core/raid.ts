@@ -266,6 +266,7 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
   }
 
   const player = await readPlayer(userId);
+  const streak = effectiveStreak(player, new Date());
   const runId = `run_${randomUUID()}`;
   const run: RunRecord = {
     runId,
@@ -287,7 +288,7 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
     currentShield: raid.currentShield,
     startHand: player.startHand,
     bonusHand: player.bonusHand,
-    streak: player.streak,
+    streak,
   };
 }
 
@@ -334,17 +335,26 @@ async function updateWindowBestByHpDamage(
   return currentBest.damage;
 }
 
+// Streak = completed consecutive days beyond the first. A first run or a run
+// after a missed day leaves the streak at 0; only a run on the day after the
+// previous one increments it. startRun returns this effective value so a
+// returning player sees their streak (and reward pick) on that day's first run.
+function effectiveStreak(player: PlayerState, now: Date): number {
+  const today = utcDayId(now);
+  if (player.lastRunDay === today) {
+    return player.streak;
+  }
+  const yesterday = utcDayId(new Date(now.getTime() - MS_PER_DAY));
+  return player.lastRunDay === yesterday ? player.streak + 1 : 0;
+}
+
 function updatePlayerAfterRun(
   player: PlayerState,
   { damage, startHand, bonusHand }: RunFinishRequest,
   now: Date,
 ): PlayerState {
   const today = utcDayId(now);
-  const yesterday = utcDayId(new Date(now.getTime() - MS_PER_DAY));
-  let streak = player.streak;
-  if (player.lastRunDay !== today) {
-    streak = player.lastRunDay === yesterday ? streak + 1 : 1;
-  }
+  const streak = effectiveStreak(player, now);
   const previousBonus = player.bonusHand ?? [];
   return {
     ...player,
