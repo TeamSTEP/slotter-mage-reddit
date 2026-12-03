@@ -345,14 +345,61 @@ function updatePlayerAfterRun(
   if (player.lastRunDay !== today) {
     streak = player.lastRunDay === yesterday ? streak + 1 : 1;
   }
+  const previousBonus = player.bonusHand ?? [];
   return {
     ...player,
     streak,
     lastRunDay: today,
     totalDamage: player.totalDamage + damage,
     startHand,
-    bonusHand,
+    bonusHand: normalizeBonusHand(
+      previousBonus,
+      bonusHand,
+      Math.max(streak, countValidIds(previousBonus)),
+    ),
   };
+}
+
+function countValidIds(ids: string[] | undefined): number {
+  if (!ids) {
+    return 0;
+  }
+
+  let count = 0;
+  for (const id of ids) {
+    if (id) {
+      count++;
+    }
+  }
+  return count;
+}
+
+// The client claims streak rewards, but the server owns the invariant: a player
+// never owns more bonus cards than their current streak allows, existing cards
+// are never dropped by a malformed payload, and duplicate ids are ignored.
+function normalizeBonusHand(
+  previous: string[] | undefined,
+  submitted: string[],
+  maxOwned: number,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (ids: string[] | undefined) => {
+    if (!ids) {
+      return;
+    }
+
+    for (const id of ids) {
+      if (id && !seen.has(id) && result.length < maxOwned) {
+        seen.add(id);
+        result.push(id);
+      }
+    }
+  };
+
+  add(previous);
+  add(submitted);
+  return result;
 }
 
 export async function finishRun(body: RunFinishRequest): Promise<RunFinishResponse> {
@@ -370,16 +417,19 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   }
   if (run.status === 'finished') {
     const raid = await readRaid(run.raidId);
+    const currentPlayer = await readPlayer(userId);
     return {
       runId: body.runId,
       status: 'duplicate',
       bestDamage: run.finalDamage,
       currentHp: raid?.currentHp ?? 0,
       currentShield: raid?.currentShield ?? 0,
+      streak: currentPlayer.streak,
+      totalDamage: currentPlayer.totalDamage,
     };
   }
 
-  const { damage: submittedHpDamage, shieldDamage, outcome, startHand, bonusHand } = body;
+  const { damage: submittedHpDamage, shieldDamage, outcome, startHand } = body;
   validateRunDamage(submittedHpDamage, shieldDamage);
 
   const raid = await readRaid(run.raidId);
@@ -391,12 +441,15 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
     run.finalDamage = submittedHpDamage;
     run.outcome = outcome;
     await writeRun(run);
+    const currentPlayer = await readPlayer(userId);
     return {
       runId: body.runId,
       status: 'raid-closed',
       bestDamage: 0,
       currentHp: raid.currentHp,
       currentShield: raid.currentShield,
+      streak: currentPlayer.streak,
+      totalDamage: currentPlayer.totalDamage,
     };
   }
 
@@ -409,13 +462,14 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   );
 
   const player = await readPlayer(userId);
-  await writePlayer(userId, updatePlayerAfterRun(player, body, new Date()));
+  const updatedPlayer = updatePlayerAfterRun(player, body, new Date());
+  await writePlayer(userId, updatedPlayer);
 
   run.status = 'finished';
   run.finalDamage = submittedHpDamage;
   run.outcome = outcome;
   run.startHand = startHand;
-  run.bonusHand = bonusHand;
+  run.bonusHand = updatedPlayer.bonusHand;
   await writeRun(run);
 
   return {
@@ -424,6 +478,8 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
     bestDamage: windowBestHpDamage,
     currentHp: raid.currentHp,
     currentShield: raid.currentShield,
+    streak: updatedPlayer.streak,
+    totalDamage: updatedPlayer.totalDamage,
   };
 }
 

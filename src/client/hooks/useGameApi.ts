@@ -2,19 +2,30 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { connectRealtime } from '@devvit/web/client';
 import type {
   BossDefeatedEvent,
+  ExitRequestedEvent,
   InitResponse,
   PlayerProfilePayload,
   ReadyEvent,
   RunFinishedEvent,
   RunFinishResponse,
+  RunOutcome,
   RunStartResponse,
 } from '../../shared/api';
 import { setBridgeHandlers } from '../bridge';
+
+export type FinishedRun = {
+  runId: string;
+  damage: number;
+  shieldDamage: number;
+  outcome: RunOutcome;
+  result: RunFinishResponse | null;
+};
 
 type GameState = {
   init: InitResponse | null;
   toast: string | null;
   error: string | null;
+  finished: FinishedRun | null;
 };
 
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
@@ -42,11 +53,18 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
  * The Reddit user context is resolved server-side from the Devvit request.
  */
 export function useGameApi(sendMessage: (method: string, json: string) => void) {
-  const [state, setState] = useState<GameState>({ init: null, toast: null, error: null });
+  const [state, setState] = useState<GameState>({
+    init: null,
+    toast: null,
+    error: null,
+    finished: null,
+  });
   const [readyPayload, setReadyPayload] = useState<ReadyEvent | null>(null);
   const runStartedRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenEventsRef = useRef(new Set<string>());
+  const finishPromiseRef = useRef<Promise<RunFinishResponse | null> | null>(null);
+  const lastFinishResultRef = useRef<RunFinishResponse | null>(null);
 
   const showToast = useCallback((message: string) => {
     setState((s) => ({ ...s, toast: message }));
@@ -90,27 +108,52 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
   );
 
   const handleRunFinished = useCallback(
-    async (payload: RunFinishedEvent) => {
-      try {
-        const result = await apiFetch<RunFinishResponse>('/runs/finish', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        sendMessage('RunResult', JSON.stringify(result));
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to submit run');
-      }
+    (payload: RunFinishedEvent) => {
+      const promise = (async () => {
+        try {
+          const result = await apiFetch<RunFinishResponse>('/runs/finish', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          lastFinishResultRef.current = result;
+          sendMessage('RunResult', JSON.stringify(result));
+          return result;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to submit run');
+          return null;
+        }
+      })();
+
+      finishPromiseRef.current = promise;
+      // exitRequested may arrive before this resolves; its handler awaits this promise.
+      void promise;
     },
     [sendMessage, showToast],
   );
+
+  const handleExitRequested = useCallback(async (payload: ExitRequestedEvent) => {
+    const pending = finishPromiseRef.current;
+    const result = pending ? await pending : lastFinishResultRef.current;
+    setState((s) => ({
+      ...s,
+      finished: {
+        runId: payload.runId,
+        damage: payload.damage,
+        shieldDamage: payload.shieldDamage,
+        outcome: payload.outcome,
+        result,
+      },
+    }));
+  }, []);
 
   // Route Unity's outbound events to the server, and the responses back to Unity.
   useEffect(() => {
     setBridgeHandlers({
       onReady: (payload) => setReadyPayload(payload),
-      onRunFinished: (payload) => void handleRunFinished(payload),
+      onRunFinished: (payload) => handleRunFinished(payload),
+      onExitRequested: (payload) => void handleExitRequested(payload),
     });
-  }, [handleRunFinished]);
+  }, [handleRunFinished, handleExitRequested]);
 
   // Wait for both /api/init and Unity's ready event so SetPlayerProfile (including
   // the server-defined maxTurns) is always delivered before BeginRun.

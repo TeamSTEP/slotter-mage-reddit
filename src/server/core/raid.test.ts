@@ -252,6 +252,8 @@ test('finishRun marks a late run finished without crediting damage or player pro
       bestDamage: 0,
       currentHp: 0,
       currentShield: 0,
+      streak: before.player!.streak,
+      totalDamage: before.player!.totalDamage,
     });
     expect(await redis.hGetAll(`raid:${raid.raidId}:pending`)).toEqual({});
     const after = await getInit();
@@ -275,6 +277,78 @@ test('finishRun updates streak on the first run of a day', async () => {
     await finish(run2.runId, 100);
     init = await getInit();
     expect(init.player!.streak).toBe(1);
+  });
+});
+
+test('finishRun returns the updated streak and lifetime damage', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const run = await startRun();
+    const result = await finish(run.runId, 150);
+    expect(result.streak).toBe(1);
+    expect(result.totalDamage).toBe(150);
+
+    const duplicate = await finish(run.runId, 999);
+    expect(duplicate).toMatchObject({
+      status: 'duplicate',
+      streak: 1,
+      totalDamage: 150,
+    });
+  });
+});
+
+test('finishRun dedupes and caps the submitted bonus hand', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await redis.set(
+      'player:t2_testuser',
+      JSON.stringify({
+        streak: 2,
+        lastRunDay: yesterday,
+        startHand: [],
+        bonusHand: ['sym_a'],
+        totalDamage: 10,
+      }),
+    );
+
+    const run = await startRun();
+    const result = await finish(run.runId, 100, 'enemy-dead', [], [
+      'sym_a',
+      'sym_a',
+      'sym_b',
+      'sym_c',
+      'sym_d',
+    ]);
+    expect(result.streak).toBe(3);
+    expect(result.totalDamage).toBe(110);
+
+    const init = await getInit();
+    // Three are allowed for a streak of 3; the duplicate and the fourth are dropped.
+    expect(init.player!.bonusHand).toEqual(['sym_a', 'sym_b', 'sym_c']);
+  });
+});
+
+test('finishRun never drops bonus cards the player already owns', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const today = new Date().toISOString().slice(0, 10);
+    await redis.set(
+      'player:t2_testuser',
+      JSON.stringify({
+        streak: 1,
+        lastRunDay: today,
+        startHand: [],
+        bonusHand: ['sym_a', 'sym_b', 'sym_c', 'sym_d'],
+        totalDamage: 0,
+      }),
+    );
+
+    const run = await startRun();
+    await finish(run.runId, 50, 'enemy-dead', [], []);
+
+    const init = await getInit();
+    expect(init.player!.bonusHand).toEqual(['sym_a', 'sym_b', 'sym_c', 'sym_d']);
   });
 });
 

@@ -86,6 +86,7 @@ Invoked from Unity via `SlotterMageBridge.jslib` (`SlotterMageBridge_SendEvent`)
 | --- | --- | --- |
 | `ready` | `{ "bossId": string, "maxHp": number, "maxShield": number, "startingShield": number }` | Sent once Unity has initialized and subscribed to bridge events. Seeds a fresh raid with the game-declared boss ID and starting stats if not yet seeded, and triggers the host to deliver `SetPlayerProfile` followed by `BeginRun`. |
 | `runFinished` | `{ "runId": string, "damage": number, "shieldDamage": number, "outcome": "player-dead" \| "enemy-dead" \| "turn-limit", "startHand": string[], "bonusHand": string[] }` | Sent when an encounter ends. `damage` and `shieldDamage` are non-negative deltas dealt to the boss during the run. |
+| `exitRequested` | `{ "runId": string, "damage": number, "shieldDamage": number, "outcome": "player-dead" \| "enemy-dead" \| "turn-limit" }` | Sent when the player leaves the run-end screen. The host closes the Unity view and renders the results. |
 
 ### Host → Unity (`unityInstance.SendMessage('DevvitBridge', method, arg)`)
 
@@ -95,7 +96,7 @@ Invoked from `src/client/hooks/useGameApi.ts` via `useUnity().sendMessage`.
 | --- | --- | --- |
 | `SetPlayerProfile` | JSON: `{ "username": string, "snoovatar": string, "maxTurns": number }` | Delivered after both `/api/init` and Unity `ready` resolve, always before `BeginRun`. Updates player name, avatar texture, and turn limit. |
 | `BeginRun` | JSON: `{ "runId": string, "bossId": string, "currentHp": number, "currentShield": number, "startHand": string[], "bonusHand": string[], "streak": number }` | Starts the encounter with server-tracked boss HP/shield, persisted hands, and player streak. |
-| `RunResult` | JSON: `{ "runId": string, "status": "recorded" \| "duplicate" \| "raid-closed", "bestDamage": number, "currentHp": number, "currentShield": number }` | Server response to `runFinished` (`/api/runs/finish`). |
+| `RunResult` | JSON: `{ "runId": string, "status": "recorded" \| "duplicate" \| "raid-closed", "bestDamage": number, "currentHp": number, "currentShield": number, "streak": number, "totalDamage": number }` | Server response to `runFinished` (`/api/runs/finish`). `streak` and `totalDamage` are the player's post-run progress for the results screen. |
 | `ShowToast` | Plain string `message` (not JSON) | Realtime broadcast notifications (e.g., boss defeated by the community). |
 
 ### Lifecycle Sequence
@@ -105,5 +106,6 @@ Invoked from `src/client/hooks/useGameApi.ts` via `useUnity().sendMessage`.
 3. Once both `/api/init` and `ready` are available, host sends `SetPlayerProfile`, calls `POST /api/runs/start`, and sends `BeginRun`.
 4. Player plays the encounter. On completion, Unity sends `runFinished`.
 5. Host calls `POST /api/runs/finish` and sends `RunResult`.
-6. Realtime boss-defeat broadcasts arrive asynchronously at any time via `ShowToast`.
+6. When the player exits the run-end screen, Unity sends `exitRequested`. The host awaits the finish request, quits the Unity instance, and renders the results from the response.
+7. Realtime boss-defeat broadcasts arrive asynchronously at any time via `ShowToast`.
 
