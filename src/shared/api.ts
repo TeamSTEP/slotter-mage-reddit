@@ -98,6 +98,10 @@ export type RunFinishResponse = {
   bestDamage: number;
   currentHp: number;
   currentShield: number;
+  /** Player's streak after this finish. Unchanged for duplicate and raid-closed. */
+  streak: number;
+  /** Player's lifetime damage after this finish. */
+  totalDamage: number;
 };
 
 // Unity -> host events (carried over window.devvitBridge.send).
@@ -115,4 +119,13 @@ export type RunFinishedEvent = {
   outcome: RunOutcome;
   startHand: string[];
   bonusHand: string[];
+};
+
+// Unity -> host: the player left the run-end screen. The host should close the
+// game view and render the run results.
+export type ExitRequestedEvent = {
+  runId: string;
+  damage: number;
+  shieldDamage: number;
+  outcome: RunOutcome;
 };

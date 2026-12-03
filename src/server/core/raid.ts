@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { T1, T3 } from '@devvit/shared-types/tid.js';
 import { context, redis, realtime, reddit } from '@devvit/web/server';
 import type {
   BossDefeatedEvent,
@@ -61,6 +62,7 @@ const keys = {
   run: (id: string) => `run:${id}`,
   player: (userId: string) => `player:${userId}`,
   pending: (raidId: string) => `raid:${raidId}:pending`,
+  statusComment: (postId: string) => `raid:${postId}:statusComment`,
 };
 
 function utcDayId(now: Date): string {
@@ -69,6 +71,14 @@ function utcDayId(now: Date): string {
 
 function nextWindowBoundary(now: Date): Date {
   return new Date(Math.ceil(now.getTime() / DAMAGE_WINDOW_MS) * DAMAGE_WINDOW_MS);
+}
+
+// Human-readable label for the damage window that just closed, e.g. "18:00-19:00 UTC".
+function formatClosedWindow(now: Date): string {
+  const end = Math.floor(now.getTime() / DAMAGE_WINDOW_MS) * DAMAGE_WINDOW_MS;
+  const start = end - DAMAGE_WINDOW_MS;
+  const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+  return `${hhmm(start)}-${hhmm(end)} UTC`;
 }
 
 async function readRaid(raidId: string): Promise<RaidSnapshot | null> {
@@ -281,16 +291,7 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
   };
 }
 
-export async function finishRun(body: RunFinishRequest): Promise<RunFinishResponse> {
-  const userId = context.userId;
-  const username = context.username;
-  if (!userId || !username) {
-    throw new RaidError('unauthenticated', 'Sign in required');
-  }
-
-  // A run only counts as finished when the game reports a real end state with
-  // complete data. Reject anything else without touching the run, so it stays
-  // 'started' and nothing is recorded.
+function requireCompletedRunResult(body: RunFinishRequest): void {
   if (
     !body ||
     typeof body.runId !== 'string' ||
@@ -303,6 +304,112 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   ) {
     throw new RaidError('run-not-finished', 'Run is not finished or the game sent no result data');
   }
+}
+
+function validateRunDamage(hpDamage: number, shieldDamage: number): void {
+  if (!Number.isFinite(hpDamage) || hpDamage < 0) {
+    throw new RaidError('invalid-damage', 'Damage must be a non-negative finite number');
+  }
+  if (!Number.isFinite(shieldDamage) || shieldDamage < 0) {
+    throw new RaidError('invalid-damage', 'Shield damage must be a non-negative finite number');
+  }
+}
+
+async function updateWindowBestByHpDamage(
+  raidId: string,
+  userId: string,
+  username: string,
+  submittedHpDamage: number,
+  shieldDamage: number,
+): Promise<number> {
+  const pendingKey = keys.pending(raidId);
+  const currentRaw = await redis.hGet(pendingKey, userId);
+  const currentBest: { damage: number } | null = currentRaw ? JSON.parse(currentRaw) : null;
+  if (!currentBest || submittedHpDamage > currentBest.damage) {
+    await redis.hSet(pendingKey, {
+      [userId]: JSON.stringify({ damage: submittedHpDamage, shieldDamage, username }),
+    });
+    return submittedHpDamage;
+  }
+  return currentBest.damage;
+}
+
+function updatePlayerAfterRun(
+  player: PlayerState,
+  { damage, startHand, bonusHand }: RunFinishRequest,
+  now: Date,
+): PlayerState {
+  const today = utcDayId(now);
+  const yesterday = utcDayId(new Date(now.getTime() - MS_PER_DAY));
+  let streak = player.streak;
+  if (player.lastRunDay !== today) {
+    streak = player.lastRunDay === yesterday ? streak + 1 : 1;
+  }
+  const previousBonus = player.bonusHand ?? [];
+  return {
+    ...player,
+    streak,
+    lastRunDay: today,
+    totalDamage: player.totalDamage + damage,
+    startHand,
+    bonusHand: normalizeBonusHand(
+      previousBonus,
+      bonusHand,
+      Math.max(streak, countValidIds(previousBonus)),
+    ),
+  };
+}
+
+function countValidIds(ids: string[] | undefined): number {
+  if (!ids) {
+    return 0;
+  }
+
+  let count = 0;
+  for (const id of ids) {
+    if (id) {
+      count++;
+    }
+  }
+  return count;
+}
+
+// The client claims streak rewards, but the server owns the invariant: a player
+// never owns more bonus cards than their current streak allows, existing cards
+// are never dropped by a malformed payload, and duplicate ids are ignored.
+function normalizeBonusHand(
+  previous: string[] | undefined,
+  submitted: string[],
+  maxOwned: number,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (ids: string[] | undefined) => {
+    if (!ids) {
+      return;
+    }
+
+    for (const id of ids) {
+      if (id && !seen.has(id) && result.length < maxOwned) {
+        seen.add(id);
+        result.push(id);
+      }
+    }
+  };
+
+  add(previous);
+  add(submitted);
+  return result;
+}
+
+export async function finishRun(body: RunFinishRequest): Promise<RunFinishResponse> {
+  const userId = context.userId;
+  const username = context.username;
+  if (!userId || !username) {
+    throw new RaidError('unauthenticated', 'Sign in required');
+  }
+
+  requireCompletedRunResult(body);
 
   const run = await readRun(body.runId);
   if (!run || run.userId !== userId) {
@@ -310,23 +417,20 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   }
   if (run.status === 'finished') {
     const raid = await readRaid(run.raidId);
+    const currentPlayer = await readPlayer(userId);
     return {
       runId: body.runId,
       status: 'duplicate',
       bestDamage: run.finalDamage,
       currentHp: raid?.currentHp ?? 0,
       currentShield: raid?.currentShield ?? 0,
+      streak: currentPlayer.streak,
+      totalDamage: currentPlayer.totalDamage,
     };
   }
 
-  const damage = body.damage;
-  const shieldDamage = body.shieldDamage;
-  if (!Number.isFinite(damage) || damage < 0) {
-    throw new RaidError('invalid-damage', 'Damage must be a non-negative finite number');
-  }
-  if (!Number.isFinite(shieldDamage) || shieldDamage < 0) {
-    throw new RaidError('invalid-damage', 'Shield damage must be a non-negative finite number');
-  }
+  const { damage: submittedHpDamage, shieldDamage, outcome, startHand } = body;
+  validateRunDamage(submittedHpDamage, shieldDamage);
 
   const raid = await readRaid(run.raidId);
   if (!raid) {
@@ -334,67 +438,97 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   }
   if (raid.status !== 'active') {
     run.status = 'finished';
-    run.finalDamage = damage;
-    run.outcome = body.outcome;
+    run.finalDamage = submittedHpDamage;
+    run.outcome = outcome;
     await writeRun(run);
+    const currentPlayer = await readPlayer(userId);
     return {
       runId: body.runId,
       status: 'raid-closed',
       bestDamage: 0,
       currentHp: raid.currentHp,
       currentShield: raid.currentShield,
+      streak: currentPlayer.streak,
+      totalDamage: currentPlayer.totalDamage,
     };
   }
 
-  // Keep the player's best damage in the current window (replays can improve it).
-  const pendingKey = keys.pending(raid.raidId);
-  const currentRaw = await redis.hGet(pendingKey, userId);
-  const current = currentRaw
-    ? (JSON.parse(currentRaw) as { damage: number; shieldDamage: number; username: string })
-    : null;
-  let bestDamage: number;
-  if (!current || damage > current.damage) {
-    bestDamage = damage;
-    await redis.hSet(pendingKey, {
-      [userId]: JSON.stringify({ damage, shieldDamage, username }),
-    });
-  } else {
-    bestDamage = current.damage;
-  }
+  const windowBestHpDamage = await updateWindowBestByHpDamage(
+    raid.raidId,
+    userId,
+    username,
+    submittedHpDamage,
+    shieldDamage,
+  );
 
-  // Streak: consecutive daily runs.
   const player = await readPlayer(userId);
-  const today = utcDayId(new Date());
-  const yesterday = utcDayId(new Date(Date.now() - MS_PER_DAY));
-  if (player.lastRunDay !== today) {
-    player.streak = player.lastRunDay === yesterday ? player.streak + 1 : 1;
-    player.lastRunDay = today;
-  }
-  player.totalDamage += damage;
-  player.startHand = body.startHand;
-  player.bonusHand = body.bonusHand;
-  await writePlayer(userId, player);
+  const updatedPlayer = updatePlayerAfterRun(player, body, new Date());
+  await writePlayer(userId, updatedPlayer);
 
   run.status = 'finished';
-  run.finalDamage = damage;
-  run.outcome = body.outcome;
-  run.startHand = body.startHand;
-  run.bonusHand = body.bonusHand;
+  run.finalDamage = submittedHpDamage;
+  run.outcome = outcome;
+  run.startHand = startHand;
+  run.bonusHand = updatedPlayer.bonusHand;
   await writeRun(run);
 
   return {
     runId: body.runId,
     status: 'recorded',
-    bestDamage,
+    bestDamage: windowBestHpDamage,
     currentHp: raid.currentHp,
     currentShield: raid.currentShield,
+    streak: updatedPlayer.streak,
+    totalDamage: updatedPlayer.totalDamage,
   };
+}
+
+// The pinned status comment is created once per post and then edited in place,
+// so the subreddit gets one rolling leaderboard instead of a new comment per hour.
+async function upsertStatusComment(postId: string, text: string): Promise<void> {
+  const redisId = keys.statusComment(postId);
+  const existingId = await redis.get(redisId);
+
+  if (existingId) {
+    try {
+      const comment = await reddit.getCommentById(T1(existingId));
+      await comment.edit({ text });
+      return;
+    } catch (err) {
+      // Deleted by a moderator or lost with the post: fall through and repost.
+      console.warn('[statusComment] edit failed, creating a replacement:', err);
+    }
+  }
+
+  const comment = await reddit.submitComment({ id: T3(postId), text, runAs: 'APP' });
+  await redis.set(redisId, comment.id);
+  try {
+    await comment.distinguish(true);
+  } catch (err) {
+    console.error('[statusComment] could not sticky the comment:', err);
+  }
+}
+
+// Refresh an existing status comment without ever creating one, so an empty
+// hour on a brand-new raid does not leave a "no damage" comment behind.
+async function clearStatusComment(postId: string, text: string): Promise<void> {
+  const redisId = keys.statusComment(postId);
+  const existingId = await redis.get(redisId);
+  if (!existingId) return;
+  try {
+    const comment = await reddit.getCommentById(T1(existingId));
+    await comment.edit({ text });
+  } catch (err) {
+    console.warn('[statusComment] could not clear the comment:', err);
+    await redis.del(redisId);
+  }
 }
 
 // Hourly scheduler job: sum every player's best damage in the window for the
 // active raid, apply HP and shield damage independently, announce a kill and
-// generate a fresh raid UID when defeated, and post the top-5 comment.
-// Skips entirely if no damage was recorded.
+// generate a fresh raid UID when defeated, and write the closed window's
+// top-5 into the post's pinned status comment. Skips entirely if no damage
+// was recorded.
 export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   let raid: RaidSnapshot;
   try {
@@ -414,7 +548,11 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
     const parsed = JSON.parse(raw) as { damage: number; shieldDamage: number; username: string };
     return { userId, damage: parsed.damage, shieldDamage: parsed.shieldDamage, username: parsed.username };
   });
+  const windowLabel = formatClosedWindow(new Date());
   if (entries.length === 0) {
+    // Refresh only an existing comment: a brand-new raid must not open with a
+    // "no damage" remark pinned to the post.
+    await clearStatusComment(raid.postId, `No damage was dealt ${windowLabel}.`);
     return { applied: false };
   }
 
@@ -440,15 +578,14 @@ export async function applyPendingDamage(): Promise<{ applied: boolean }> {
   }
   await writeRaid(raid);
 
-  // Top-5 recognition comment.
+  // Top-5 recognition comment, edited in place as the pinned leaderboard.
   const top5 = entries.sort((a, b) => b.damage - a.damage).slice(0, TOP_RANKS);
   const lines = top5.map((e, i) => `${i + 1}. u/${e.username} — ${e.damage} dmg`);
   try {
-    await reddit.submitComment({
-      id: raid.postId as `t3_${string}`,
-      text: `Top damage dealers this hour:\n\n${lines.join('\n')}`,
-      runAs: 'APP',
-    });
+    await upsertStatusComment(
+      raid.postId,
+      `Top damage dealers ${windowLabel}:\n\n${lines.join('\n')}`,
+    );
   } catch (err) {
     console.error('[applyPendingDamage] comment failed:', err);
   }
@@ -484,14 +621,28 @@ export async function createInitialRaid(postId: string, subredditName: string): 
 }
 
 // Devvit Redis cannot list keys, so a full flush is impossible. Clear every key
-// the app knows about: the active raid and its pending damage, the defeat
-// banner, and the calling moderator's player state. The next getInit() inside a
-// post self-heals a fresh raid via getOrCreateActiveRaid().
+// the app knows about: the active raid and its pending damage, the pinned status
+// comment, the defeat banner, and the calling moderator's player state. The next
+// getInit() inside a post self-heals a fresh raid via getOrCreateActiveRaid().
 export async function resetRaidData(): Promise<void> {
   const activeId = await redis.get(keys.activeRaid);
   const toDelete = [keys.activeRaid, keys.latestDefeat];
+  const raid = activeId ? await readRaid(activeId) : null;
   if (activeId) {
     toDelete.push(keys.raid(activeId), keys.pending(activeId));
+  }
+  if (raid?.postId) {
+    const redisId = keys.statusComment(raid.postId);
+    const commentId = await redis.get(redisId);
+    if (commentId) {
+      try {
+        const comment = await reddit.getCommentById(T1(commentId));
+        await comment.delete();
+      } catch (err) {
+        console.warn('[resetRaidData] status comment cleanup failed:', err);
+      }
+    }
+    toDelete.push(redisId);
   }
   if (context.userId) {
     toDelete.push(keys.player(context.userId));
