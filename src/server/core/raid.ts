@@ -291,16 +291,7 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
   };
 }
 
-export async function finishRun(body: RunFinishRequest): Promise<RunFinishResponse> {
-  const userId = context.userId;
-  const username = context.username;
-  if (!userId || !username) {
-    throw new RaidError('unauthenticated', 'Sign in required');
-  }
-
-  // A run only counts as finished when the game reports a real end state with
-  // complete data. Reject anything else without touching the run, so it stays
-  // 'started' and nothing is recorded.
+function requireCompletedRunResult(body: RunFinishRequest): void {
   if (
     !body ||
     typeof body.runId !== 'string' ||
@@ -313,6 +304,65 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   ) {
     throw new RaidError('run-not-finished', 'Run is not finished or the game sent no result data');
   }
+}
+
+function validateRunDamage(hpDamage: number, shieldDamage: number): void {
+  if (!Number.isFinite(hpDamage) || hpDamage < 0) {
+    throw new RaidError('invalid-damage', 'Damage must be a non-negative finite number');
+  }
+  if (!Number.isFinite(shieldDamage) || shieldDamage < 0) {
+    throw new RaidError('invalid-damage', 'Shield damage must be a non-negative finite number');
+  }
+}
+
+async function updateWindowBestByHpDamage(
+  raidId: string,
+  userId: string,
+  username: string,
+  submittedHpDamage: number,
+  shieldDamage: number,
+): Promise<number> {
+  const pendingKey = keys.pending(raidId);
+  const currentRaw = await redis.hGet(pendingKey, userId);
+  const currentBest: { damage: number } | null = currentRaw ? JSON.parse(currentRaw) : null;
+  if (!currentBest || submittedHpDamage > currentBest.damage) {
+    await redis.hSet(pendingKey, {
+      [userId]: JSON.stringify({ damage: submittedHpDamage, shieldDamage, username }),
+    });
+    return submittedHpDamage;
+  }
+  return currentBest.damage;
+}
+
+function updatePlayerAfterRun(
+  player: PlayerState,
+  { damage, startHand, bonusHand }: RunFinishRequest,
+  now: Date,
+): PlayerState {
+  const today = utcDayId(now);
+  const yesterday = utcDayId(new Date(now.getTime() - MS_PER_DAY));
+  let streak = player.streak;
+  if (player.lastRunDay !== today) {
+    streak = player.lastRunDay === yesterday ? streak + 1 : 1;
+  }
+  return {
+    ...player,
+    streak,
+    lastRunDay: today,
+    totalDamage: player.totalDamage + damage,
+    startHand,
+    bonusHand,
+  };
+}
+
+export async function finishRun(body: RunFinishRequest): Promise<RunFinishResponse> {
+  const userId = context.userId;
+  const username = context.username;
+  if (!userId || !username) {
+    throw new RaidError('unauthenticated', 'Sign in required');
+  }
+
+  requireCompletedRunResult(body);
 
   const run = await readRun(body.runId);
   if (!run || run.userId !== userId) {
@@ -329,14 +379,8 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
     };
   }
 
-  const damage = body.damage;
-  const shieldDamage = body.shieldDamage;
-  if (!Number.isFinite(damage) || damage < 0) {
-    throw new RaidError('invalid-damage', 'Damage must be a non-negative finite number');
-  }
-  if (!Number.isFinite(shieldDamage) || shieldDamage < 0) {
-    throw new RaidError('invalid-damage', 'Shield damage must be a non-negative finite number');
-  }
+  const { damage: submittedHpDamage, shieldDamage, outcome, startHand, bonusHand } = body;
+  validateRunDamage(submittedHpDamage, shieldDamage);
 
   const raid = await readRaid(run.raidId);
   if (!raid) {
@@ -344,8 +388,8 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   }
   if (raid.status !== 'active') {
     run.status = 'finished';
-    run.finalDamage = damage;
-    run.outcome = body.outcome;
+    run.finalDamage = submittedHpDamage;
+    run.outcome = outcome;
     await writeRun(run);
     return {
       runId: body.runId,
@@ -356,46 +400,28 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
     };
   }
 
-  // Keep the player's best damage in the current window (replays can improve it).
-  const pendingKey = keys.pending(raid.raidId);
-  const currentRaw = await redis.hGet(pendingKey, userId);
-  const current = currentRaw
-    ? (JSON.parse(currentRaw) as { damage: number; shieldDamage: number; username: string })
-    : null;
-  let bestDamage: number;
-  if (!current || damage > current.damage) {
-    bestDamage = damage;
-    await redis.hSet(pendingKey, {
-      [userId]: JSON.stringify({ damage, shieldDamage, username }),
-    });
-  } else {
-    bestDamage = current.damage;
-  }
+  const windowBestHpDamage = await updateWindowBestByHpDamage(
+    raid.raidId,
+    userId,
+    username,
+    submittedHpDamage,
+    shieldDamage,
+  );
 
-  // Streak: consecutive daily runs.
   const player = await readPlayer(userId);
-  const today = utcDayId(new Date());
-  const yesterday = utcDayId(new Date(Date.now() - MS_PER_DAY));
-  if (player.lastRunDay !== today) {
-    player.streak = player.lastRunDay === yesterday ? player.streak + 1 : 1;
-    player.lastRunDay = today;
-  }
-  player.totalDamage += damage;
-  player.startHand = body.startHand;
-  player.bonusHand = body.bonusHand;
-  await writePlayer(userId, player);
+  await writePlayer(userId, updatePlayerAfterRun(player, body, new Date()));
 
   run.status = 'finished';
-  run.finalDamage = damage;
-  run.outcome = body.outcome;
-  run.startHand = body.startHand;
-  run.bonusHand = body.bonusHand;
+  run.finalDamage = submittedHpDamage;
+  run.outcome = outcome;
+  run.startHand = startHand;
+  run.bonusHand = bonusHand;
   await writeRun(run);
 
   return {
     runId: body.runId,
     status: 'recorded',
-    bestDamage,
+    bestDamage: windowBestHpDamage,
     currentHp: raid.currentHp,
     currentShield: raid.currentShield,
   };

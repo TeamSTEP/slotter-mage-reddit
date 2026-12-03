@@ -170,6 +170,22 @@ test('finishRun records damage and keeps the best per player in the window', asy
   });
 });
 
+test('finishRun keeps the first run’s shield damage when HP damage ties', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const first = await startRun({ maxHp: 500, maxShield: 100 });
+    await finish(first.runId, 50, 'enemy-dead', [], [], 20);
+    const second = await startRun();
+    expect((await finish(second.runId, 50, 'enemy-dead', [], [], 70)).bestDamage).toBe(50);
+
+    await applyPendingDamage();
+    const { raid, player } = await getInit();
+    expect(raid.currentHp).toBe(450);
+    expect(raid.currentShield).toBe(80);
+    expect(player?.totalDamage).toBe(100);
+  });
+});
+
 test('finishRun rejects a run that is not over or has no game data, leaving it unfinished', async () => {
   await runWithContext(makeContext(), async () => {
     await createInitialRaid('t3_testpost', 'testsub');
@@ -200,6 +216,48 @@ test('finishRun is idempotent (duplicate returns recorded result)', async () => 
     const result = await finish(run.runId, 999);
     expect(result.status).toBe('duplicate');
     expect(result.bestDamage).toBe(200);
+  });
+});
+
+test('finishRun returns the submitted score on a duplicate, not the window best', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const first = await startRun();
+    await finish(first.runId, 200);
+    const second = await startRun();
+    expect((await finish(second.runId, 100)).bestDamage).toBe(200);
+
+    const duplicate = await finish(second.runId, 999);
+    expect(duplicate).toMatchObject({ status: 'duplicate', bestDamage: 100 });
+    const { damageBoard, player } = await getInit();
+    expect(damageBoard.top5).toEqual([{ username: 'testuser', damage: 200 }]);
+    expect(player?.totalDamage).toBe(300);
+  });
+});
+
+test('finishRun marks a late run finished without crediting damage or player progress', async () => {
+  await runWithContext(makeContext(), async () => {
+    const raid = await createInitialRaid('t3_testpost', 'testsub');
+    const winning = await startRun({ maxHp: 50 });
+    const late = await startRun();
+    await finish(winning.runId, 50);
+    await applyPendingDamage();
+    const before = await getInit();
+    expect(before.raid.raidId).not.toBe(raid.raidId);
+
+    const closed = await finish(late.runId, 25, 'turn-limit', ['late']);
+    expect(closed).toEqual({
+      runId: late.runId,
+      status: 'raid-closed',
+      bestDamage: 0,
+      currentHp: 0,
+      currentShield: 0,
+    });
+    expect(await redis.hGetAll(`raid:${raid.raidId}:pending`)).toEqual({});
+    const after = await getInit();
+    expect(after.player).toEqual(before.player);
+    expect(after.damageBoard.participants).toBe(0);
+    expect(await finish(late.runId, 999)).toMatchObject({ status: 'duplicate', bestDamage: 25 });
   });
 });
 
