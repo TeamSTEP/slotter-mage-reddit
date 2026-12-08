@@ -16,19 +16,61 @@ function formatCountdown(ms: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m ${s}s`;
 }
 
-const Bar = ({ label, current, max }: { label: string; current: number; max: number }) => {
+type MeterKind = 'health' | 'shield';
+
+const METER_ASSETS: Record<MeterKind, { frame: string; fill: string; label: string }> = {
+  health: {
+    frame: '/ui/health-frame.png',
+    fill: '/ui/health-fill.png',
+    label: 'HP',
+  },
+  shield: {
+    frame: '/ui/shield-frame.png',
+    fill: '/ui/shield-fill.png',
+    label: 'Shield',
+  },
+};
+
+// Pixel-art meters match the Unity Meter prefab: fill sits behind the frame,
+// clipped left-to-right by fillAmount, with value text over the bar groove.
+const Bar = ({ kind, current, max }: { kind: MeterKind; current: number; max: number }) => {
   const pct = max > 0 ? Math.max(0, Math.min(100, (current / max) * 100)) : 0;
+  const assets = METER_ASSETS[kind];
+  const valueText = `${Math.round(current)}/${Math.round(max)}`;
+
   return (
-    <div className="w-full space-y-1">
-      <div className="flex justify-between text-xs text-gray-400">
-        <span>{label}</span>
-        <span>
-          {Math.round(current)} / {Math.round(max)}
-        </span>
-      </div>
-      <div className="w-full h-2 bg-gray-700 rounded-full overflow-hidden">
-        <div className="h-full bg-red-500 rounded-full transition-all" style={{ width: `${pct}%` }} />
-      </div>
+    <div
+      className="relative w-full select-none"
+      style={{ aspectRatio: '564 / 104' }}
+      role="meter"
+      aria-label={assets.label}
+      aria-valuenow={Math.round(current)}
+      aria-valuemin={0}
+      aria-valuemax={Math.round(max)}
+    >
+      <img
+        src={assets.fill}
+        alt=""
+        aria-hidden="true"
+        className="absolute inset-0 h-full w-full"
+        style={{
+          imageRendering: 'pixelated',
+          clipPath: `inset(0 ${100 - pct}% 0 0)`,
+        }}
+      />
+      <img
+        src={assets.frame}
+        alt=""
+        aria-hidden="true"
+        className="absolute inset-0 h-full w-full"
+        style={{ imageRendering: 'pixelated' }}
+      />
+      <span
+        className="pointer-events-none absolute inset-y-0 flex items-center justify-center text-[10px] leading-none text-white drop-shadow-[0_1px_0_rgba(0,0,0,0.85)] sm:text-xs"
+        style={{ left: '17%', right: '3%' }}
+      >
+        {valueText}
+      </span>
     </div>
   );
 };
@@ -127,8 +169,8 @@ export const SplashScreen = () => {
           {init.raid.seeded ? (
             <>
               <p className="text-lg font-mono text-red-400">{init.raid.bossId || 'Raid Boss'}</p>
-              <Bar label="HP" current={init.raid.currentHp} max={init.raid.initialHp} />
-              <Bar label="Shield" current={init.raid.currentShield} max={init.raid.initialShield} />
+              <Bar kind="health" current={init.raid.currentHp} max={init.raid.initialHp} />
+              <Bar kind="shield" current={init.raid.currentShield} max={init.raid.initialShield} />
             </>
           ) : (
             <p className="text-sm text-gray-400">A new raid boss awaits the first challenger!</p>

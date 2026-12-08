@@ -926,8 +926,7 @@ async function upsertStatusComment(postId: string, text: string): Promise<string
 }
 
 function formatPlayerLine(entry: DamageBoardEntry, rank: number): string {
-  const avatar = entry.snoovatar ? ` ([avatar](${entry.snoovatar}))` : '';
-  return `${rank}. u/${entry.username}${avatar} — ${Math.round(entry.damage)} dmg (${entry.bestTurns} turns, ${Math.round(entry.score)} pts)`;
+  return `${rank}. u/${entry.username} — ${Math.round(entry.damage)} dmg (${entry.bestTurns} turns, ${Math.round(entry.score)} pts)`;
 }
 
 function formatFinalComment(
@@ -939,9 +938,8 @@ function formatFinalComment(
   const sections: string[] = [`**${bossLabel} defeated!**`];
 
   if (raid.lastBlow) {
-    const avatar = raid.lastBlow.snoovatar ? ` ([avatar](${raid.lastBlow.snoovatar}))` : '';
     sections.push(
-      `Final blow: u/${raid.lastBlow.username}${avatar} (${Math.round(raid.lastBlow.damage)} dmg in ${raid.lastBlow.turnsUsed} turns)`,
+      `Final blow: u/${raid.lastBlow.username} (${Math.round(raid.lastBlow.damage)} dmg in ${raid.lastBlow.turnsUsed} turns)`,
     );
   }
 

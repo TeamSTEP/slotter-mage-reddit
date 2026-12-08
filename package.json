@@ -5,9 +5,10 @@
   "license": "BSD-3-Clause",
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "npm run clean:locks && vite build",
+    "clean:locks": "node scripts/clean-vite-locks.mjs",
     "deploy": "npm run test:types && npm run lint && devvit upload",
-    "dev": "devvit playtest",
+    "dev": "npm run clean:locks && devvit playtest",
     "launch": "npm run deploy && devvit publish",
     "lint": "eslint 'src/**/*.{ts,tsx}'",
     "login": "devvit login",
