@@ -2,7 +2,7 @@ import { redis } from '@devvit/web/server';
 import type { RaidTuning } from '../../shared/api';
 
 export const DEFAULT_SYNC_INTERVAL_MS = 60 * 60 * 1000;
-export const MIN_SYNC_INTERVAL_MS = 60 * 1000;
+export const MIN_SYNC_INTERVAL_MS = 30 * 1000;
 export const DEFAULT_TURN_BONUS_POINTS = 100;
 
 export const CONFIG_KEYS = {
