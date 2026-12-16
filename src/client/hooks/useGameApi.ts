@@ -31,6 +31,16 @@ type GameState = {
   finished: FinishedRun | null;
 };
 
+class ApiRequestError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...options,
@@ -38,15 +48,29 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let message = `API error ${res.status}`;
+    let code = 'unknown';
     try {
-      const body = (await res.json()) as { error?: string };
+      const body = (await res.json()) as { error?: string; code?: string };
       if (body.error) message = body.error;
+      if (body.code) code = body.code;
     } catch {
       // Non-JSON error body; keep the generic message.
     }
-    throw new Error(message);
+    throw new ApiRequestError(message, code);
   }
   return (await res.json()) as T;
+}
+
+function friendlyRunFinishError(err: unknown): string {
+  if (err instanceof ApiRequestError) {
+    if (err.code === 'run-not-finished') {
+      return 'Your run finished, but the result could not be recorded.';
+    }
+    if (err.code === 'unauthenticated') {
+      return 'Please sign in to record your run.';
+    }
+  }
+  return 'Failed to submit run';
 }
 
 /**
@@ -119,6 +143,29 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
     [sendMessage, showToast],
   );
 
+  const beginRunAfterCarryOver = useCallback(async () => {
+    const ready = readyPayloadRef.current;
+    if (!ready) return;
+    try {
+      const run = await apiFetch<RunStartResponse>('/runs/start', {
+        method: 'POST',
+        body: JSON.stringify(ready),
+      });
+      if (run.carryOver) {
+        // Server still wants a choice (stale prompt raced a newer hand); re-prompt.
+        const prompt: CarryOverPromptPayload = {
+          cards: run.carryOver.cards,
+          streak: run.streak,
+        };
+        sendMessage('CarryOverPrompt', JSON.stringify(prompt));
+        return;
+      }
+      sendMessage('BeginRun', JSON.stringify(run));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to start run');
+    }
+  }, [sendMessage, showToast]);
+
   const handleCarryOverSelected = useCallback(
     async (payload: CarryOverSelectedEvent) => {
       try {
@@ -127,24 +174,34 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
           body: JSON.stringify({ cardId: payload.cardId }),
         });
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to carry over card');
-        return;
+        if (err instanceof ApiRequestError && err.code === 'invalid-card') {
+          // Stale/unresolvable choice: consume the transition without a card
+          // instead of stranding the player on the prompt.
+          try {
+            await apiFetch<CarryOverResponse>('/runs/carry-over/skip', { method: 'POST' });
+          } catch {
+            showToast('Failed to carry over card');
+            return;
+          }
+        } else {
+          showToast(err instanceof Error ? err.message : 'Failed to carry over card');
+          return;
+        }
       }
-
-      const ready = readyPayloadRef.current;
-      if (!ready) return;
-      try {
-        const run = await apiFetch<RunStartResponse>('/runs/start', {
-          method: 'POST',
-          body: JSON.stringify(ready),
-        });
-        sendMessage('BeginRun', JSON.stringify(run));
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to start run');
-      }
+      await beginRunAfterCarryOver();
     },
-    [sendMessage, showToast],
+    [beginRunAfterCarryOver, showToast],
   );
+
+  const handleCarryOverSkipped = useCallback(async () => {
+    try {
+      await apiFetch<CarryOverResponse>('/runs/carry-over/skip', { method: 'POST' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to start run');
+      return;
+    }
+    await beginRunAfterCarryOver();
+  }, [beginRunAfterCarryOver, showToast]);
 
   const handleRunFinished = useCallback(
     (payload: RunFinishedEvent) => {
@@ -158,7 +215,8 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
           sendMessage('RunResult', JSON.stringify(result));
           return result;
         } catch (err) {
-          showToast(err instanceof Error ? err.message : 'Failed to submit run');
+          console.error('Run finish failed', err);
+          showToast(friendlyRunFinishError(err));
           return null;
         }
       })();
@@ -195,8 +253,9 @@ export function useGameApi(sendMessage: (method: string, json: string) => void) 
       onRunFinished: (payload) => handleRunFinished(payload),
       onExitRequested: (payload) => void handleExitRequested(payload),
       onCarryOverSelected: (payload) => void handleCarryOverSelected(payload),
+      onCarryOverSkipped: () => void handleCarryOverSkipped(),
     });
-  }, [handleRunFinished, handleExitRequested, handleCarryOverSelected]);
+  }, [handleRunFinished, handleExitRequested, handleCarryOverSelected, handleCarryOverSkipped]);
 
   // Wait for both /api/init and Unity's ready event so SetPlayerProfile (including
   // the server-defined maxTurns) is always delivered before BeginRun.

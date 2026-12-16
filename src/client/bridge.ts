@@ -1,10 +1,17 @@
-import type { CarryOverSelectedEvent, ExitRequestedEvent, ReadyEvent, RunFinishedEvent } from '../shared/api';
+import type {
+  CarryOverSelectedEvent,
+  CarryOverSkippedEvent,
+  ExitRequestedEvent,
+  ReadyEvent,
+  RunFinishedEvent,
+} from '../shared/api';
 
 export type BridgeHandlers = {
   onReady: (payload: ReadyEvent) => void;
   onRunFinished: (payload: RunFinishedEvent) => void;
   onExitRequested: (payload: ExitRequestedEvent) => void;
   onCarryOverSelected: (payload: CarryOverSelectedEvent) => void;
+  onCarryOverSkipped: (payload: CarryOverSkippedEvent) => void;
 };
 
 declare global {
@@ -48,6 +55,9 @@ function dispatch(eventName: string, jsonPayload: string): void {
       break;
     case 'carryOverSelected':
       handlers.onCarryOverSelected(payload as CarryOverSelectedEvent);
+      break;
+    case 'carryOverSkipped':
+      handlers.onCarryOverSkipped(payload as CarryOverSkippedEvent);
       break;
     default:
       console.warn(`[bridge] unhandled Unity event: ${eventName}`);

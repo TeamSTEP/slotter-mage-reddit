@@ -56,6 +56,32 @@ const wasm = need('build.wasm.unityweb');
 
 const decompress = (buf) => (buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf) : brotliDecompressSync(buf));
 
+// Validate the reward catalog exported with this build (SlotterMage >
+// Export Reward Catalog) against the server's copy before touching public/game.
+// Aliases/retired entries live in the server copy and must be preserved.
+const catalogPath = join(srcDir, 'reward-catalog.json');
+if (existsSync(catalogPath)) {
+  const norm = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+  const exported = JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const serverCatalog = JSON.parse(readFileSync(resolve('src/server/core/reward-catalog.json'), 'utf8'));
+  const exportedIds = (exported.ids ?? []).map(norm);
+  if (new Set(exportedIds).size !== exportedIds.length) fail('reward-catalog.json has duplicate ids');
+  const serverIds = new Set((serverCatalog.ids ?? []).map(norm));
+  const missing = exportedIds.filter((id) => !serverIds.has(id));
+  if (missing.length > 0) {
+    fail(
+      `reward catalog drift: build exports [${missing.join(', ')}] missing from src/server/core/reward-catalog.json. ` +
+        'Add them (or declare aliases/retired) and bump the catalog version in both repos.'
+    );
+  }
+  if (String(exported.version) !== String(serverCatalog.version)) {
+    fail(`reward catalog version mismatch: build=${exported.version} server=${serverCatalog.version}`);
+  }
+  console.log(`Reward catalog v${exported.version} validated (${exportedIds.length} ids)`);
+} else {
+  console.warn('unity-import: no reward-catalog.json in build dir; skipping catalog validation (run SlotterMage > Export Reward Catalog)');
+}
+
 // Patch first so a loader-format change aborts before public/game is touched.
 const { src: patchedLoader, log } = patchLoader(readFileSync(loader, 'utf8'));
 const frameworkJs = decompress(readFileSync(framework));

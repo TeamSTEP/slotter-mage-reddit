@@ -100,6 +100,8 @@ export type RunStartRequest = {
   maxHp?: number;
   maxShield?: number;
   startingShield?: number;
+  /** Reward catalog version the game build was exported with (see reward-catalog). */
+  catalogVersion?: string;
 };
 
 export type RunStartResponse = {
@@ -122,6 +124,9 @@ export type CarryOverResponse = {
   bonusHand: string[];
 };
 
+/** Unity -> host: no offered carry-over card could be resolved; start without one. */
+export type CarryOverSkippedEvent = Record<string, never>;
+
 export type RunOutcome = 'player-dead' | 'enemy-dead' | 'turn-limit';
 
 export type RunFinishRequest = {
@@ -129,9 +134,13 @@ export type RunFinishRequest = {
   damage: number;
   shieldDamage: number;
   outcome: RunOutcome;
-  startHand: string[];
+  // The Unity game omits startHand; the server falls back to the hand snapshotted
+  // on the RunRecord at run start when this field is absent.
+  startHand?: string[];
   bonusHand: string[];
   turnsUsed?: number;
+  /** Reward catalog version the game build was exported with. */
+  catalogVersion?: string;
 };
 
 export type RunFinishResponse = {
@@ -156,6 +165,8 @@ export type ReadyEvent = {
   maxHp: number;
   maxShield: number;
   startingShield: number;
+  /** Reward catalog version this game build was exported with. */
+  catalogVersion?: string;
 };
 
 export type RunFinishedEvent = {
@@ -163,9 +174,12 @@ export type RunFinishedEvent = {
   damage: number;
   shieldDamage: number;
   outcome: RunOutcome;
-  startHand: string[];
+  // Unity omits this field; the server falls back to the stored run snapshot.
+  startHand?: string[];
   bonusHand: string[];
   turnsUsed?: number;
+  /** Reward catalog version this game build was exported with. */
+  catalogVersion?: string;
 };
 
 // Unity -> host: the player left the run-end screen. The host should close the
