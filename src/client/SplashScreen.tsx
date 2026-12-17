@@ -94,8 +94,9 @@ const BoardRow = ({ entry, rank }: { entry: DamageBoardEntry; rank: number }) =>
 
 function nextPostUrl(init: InitResponse): string | null {
   const { nextPostId, subredditName } = init.raid;
-  if (!nextPostId) return null;
-  return `https://reddit.com/r/${subredditName}/comments/${nextPostId}`;
+  const targetPostId = init.latestPostId ?? nextPostId;
+  if (!targetPostId) return null;
+  return `https://reddit.com/r/${subredditName}/comments/${targetPostId}`;
 }
 
 export const SplashScreen = () => {

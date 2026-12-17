@@ -367,18 +367,28 @@ async function buildDamageBoard(
   });
 }
 
+// Post of the newest active raid, or null when the viewed raid is already the
+// newest one or no active raid exists (e.g. after a reset).
+async function resolveLatestPostId(viewed: RaidSnapshot): Promise<string | null> {
+  const activeId = await redis.get(keys.activeRaid);
+  if (!activeId || activeId === viewed.raidId) return null;
+  const active = await readRaid(activeId);
+  return active?.postId || null;
+}
+
 export async function getInit(): Promise<InitResponse> {
   const raid = await resolveRaidForContext();
   const userId = context.userId;
   const username = context.username ?? '';
   const tuning = await getRaidTuning();
 
-  const [snoovatar, player, latestDefeatRaw, pending, all] = await Promise.all([
+  const [snoovatar, player, latestDefeatRaw, pending, all, latestPostId] = await Promise.all([
     resolveSnoovatar(username),
     userId ? readPlayer(userId) : Promise.resolve(null),
     redis.get(keys.latestDefeat),
     readPendingTotals(raid.raidId),
     buildDamageBoard(raid.raidId, tuning.turnBonusPoints),
+    resolveLatestPostId(raid),
   ]);
 
   const latestDefeat = latestDefeatRaw
@@ -398,6 +408,7 @@ export async function getInit(): Promise<InitResponse> {
     snoovatar,
     maxTurns: MAX_TURNS,
     latestDefeat,
+    latestPostId,
     realtimeChannel: REALTIME_CHANNEL,
     nextApplyAt: computeNextApplyAt(raid.lastAppliedAt, tuning.syncIntervalMs, new Date()).toISOString(),
     tuning,

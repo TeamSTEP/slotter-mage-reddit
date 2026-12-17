@@ -76,6 +76,8 @@ export type InitResponse = {
   snoovatar: string | null;
   maxTurns: number;
   latestDefeat: BossDefeatedEvent | null;
+  /** Post of the newest active raid when it differs from the viewed raid; otherwise null. */
+  latestPostId: string | null;
   realtimeChannel: string;
   nextApplyAt: string;
   tuning: RaidTuning;
