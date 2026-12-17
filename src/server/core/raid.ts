@@ -17,6 +17,13 @@ import type {
 } from '../../shared/api';
 import { getRaidTuning, resetRaidTuning } from './config';
 import { createPost } from './post';
+import {
+  REWARD_CATALOG,
+  countDistinctCardIds,
+  dedupeCardIds,
+  normalizeCardId,
+  resolveCardId,
+} from './reward-catalog';
 
 const MS_PER_DAY = 86_400_000;
 const TOP_RANKS = 5;
@@ -56,6 +63,8 @@ type RunRecord = {
   startHand: string[];
   bonusHand: string[];
   turnsUsed: number;
+  /** Reward catalog version captured at run start; finishes are reconciled against it. */
+  catalogVersion?: string;
 };
 
 type WindowEntry = {
@@ -229,7 +238,7 @@ async function readPlayer(userId: string): Promise<PlayerState> {
     streak: typeof parsed.streak === 'number' ? parsed.streak : 0,
     lastRunDay: typeof parsed.lastRunDay === 'string' ? parsed.lastRunDay : null,
     startHand: Array.isArray(parsed.startHand) ? parsed.startHand : [],
-    bonusHand: Array.isArray(parsed.bonusHand) ? parsed.bonusHand : [],
+    bonusHand: dedupeCardIds(Array.isArray(parsed.bonusHand) ? parsed.bonusHand : []),
     totalDamage: typeof parsed.totalDamage === 'number' ? parsed.totalDamage : 0,
     lastRaidId: typeof parsed.lastRaidId === 'string' ? parsed.lastRaidId : null,
   };
@@ -443,7 +452,8 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
   if (player.lastRaidId && player.lastRaidId !== raid.raidId) {
     const previousRaid = await readRaid(player.lastRaidId);
     if (previousRaid && previousRaid.status === 'defeated') {
-      const eligible = streak >= 1 && (await hasDamageInRaid(player.lastRaidId, userId));
+      const eligible =
+        streak >= 1 && player.bonusHand.length > 0 && (await hasDamageInRaid(player.lastRaidId, userId));
       if (eligible) {
         return {
           runId: '',
@@ -477,6 +487,7 @@ export async function startRun(body: RunStartRequest = {}): Promise<RunStartResp
     startHand: player.startHand,
     bonusHand: player.bonusHand,
     turnsUsed: MAX_TURNS,
+    catalogVersion: typeof body.catalogVersion === 'string' ? body.catalogVersion : REWARD_CATALOG.version,
   };
   await writeRun(run);
 
@@ -499,7 +510,7 @@ function requireCompletedRunResult(body: RunFinishRequest): void {
     typeof body.damage !== 'number' ||
     typeof body.shieldDamage !== 'number' ||
     !isRunOutcome(body.outcome) ||
-    !isStringArray(body.startHand) ||
+    (body.startHand !== undefined && !isStringArray(body.startHand)) ||
     !isStringArray(body.bonusHand)
   ) {
     throw new RaidError('run-not-finished', 'Run is not finished or the game sent no result data');
@@ -596,7 +607,7 @@ function effectiveStreak(player: PlayerState, now: Date): number {
 
 function updatePlayerAfterRun(
   player: PlayerState,
-  { damage, shieldDamage, startHand, bonusHand }: RunFinishRequest,
+  { damage, shieldDamage, startHand, bonusHand }: RunFinishRequest & { startHand: string[] },
   now: Date,
 ): PlayerState {
   const today = utcDayId(now);
@@ -611,28 +622,37 @@ function updatePlayerAfterRun(
     bonusHand: normalizeBonusHand(
       previousBonus,
       bonusHand,
-      Math.max(streak, countValidIds(previousBonus)),
+      Math.max(streak, countDistinctCardIds(previousBonus)),
     ),
   };
 }
 
-function countValidIds(ids: string[] | undefined): number {
-  if (!ids) {
-    return 0;
-  }
-
-  let count = 0;
-  for (const id of ids) {
-    if (id) {
-      count++;
+/**
+ * Reconciles a bonus hand against the reward catalog: aliases resolve to their
+ * canonical ID, retired IDs are dropped (freeing their slot), and unknown IDs
+ * are preserved verbatim-normalized so a legacy or mixed-build hand is never
+ * silently destroyed. Duplicates collapse before the cap is applied.
+ */
+function reconcileBonusHand(ids: readonly string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of ids ?? []) {
+    const resolved = resolveCardId(raw);
+    if (resolved.kind === 'retired') continue;
+    const id = resolved.kind === 'known' ? resolved.canonical : resolved.normalized;
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
     }
   }
-  return count;
+  return result;
 }
 
 // The client claims streak rewards, but the server owns the invariant: a player
 // never owns more bonus cards than their current streak allows, existing cards
 // are never dropped by a malformed payload, and duplicate ids are ignored.
+// IDs are compared normalized (trimmed, lower-cased) so casing/whitespace
+// variants of the same card never occupy two slots.
 function normalizeBonusHand(
   previous: string[] | undefined,
   submitted: string[],
@@ -640,13 +660,9 @@ function normalizeBonusHand(
 ): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
-  const add = (ids: string[] | undefined) => {
-    if (!ids) {
-      return;
-    }
-
-    for (const id of ids) {
-      if (id && !seen.has(id) && result.length < maxOwned) {
+  const add = (ids: readonly string[] | undefined) => {
+    for (const id of reconcileBonusHand(ids)) {
+      if (!seen.has(id) && result.length < maxOwned) {
         seen.add(id);
         result.push(id);
       }
@@ -756,21 +772,48 @@ export async function carryOver(cardId: string): Promise<CarryOverResponse> {
   if (!userId) {
     throw new RaidError('unauthenticated', 'Sign in required');
   }
-  if (typeof cardId !== 'string' || cardId.length === 0) {
+  const normalized = normalizeCardId(cardId);
+  if (!normalized) {
     throw new RaidError('invalid-card', 'Card id is required');
   }
 
   const player = await readPlayer(userId);
-  if (!player.bonusHand || !player.bonusHand.includes(cardId)) {
+  const owned = player.bonusHand.find((id) => normalizeCardId(id) === normalized);
+  if (!owned) {
     throw new RaidError('invalid-card', 'Card is not in your bonus hand');
   }
 
-  player.bonusHand = [cardId];
+  // Persist the server's stored spelling so the hand stays canonical.
+  player.bonusHand = [owned];
   try {
     const raid = await resolveRaidForContext();
     player.lastRaidId = raid.raidId;
   } catch {
     // No active raid context; still collapse the hand.
+  }
+  await writePlayer(userId, player);
+
+  return { bonusHand: player.bonusHand };
+}
+
+/**
+ * Consumes a pending defeated-raid transition without keeping a card, for when
+ * no offered carry-over card could be resolved (stale prompt / retired cards).
+ * Ownership is preserved; only the transition marker advances so the follow-up
+ * startRun proceeds into the new raid instead of re-prompting forever.
+ */
+export async function skipCarryOver(): Promise<CarryOverResponse> {
+  const userId = context.userId;
+  if (!userId) {
+    throw new RaidError('unauthenticated', 'Sign in required');
+  }
+
+  const player = await readPlayer(userId);
+  try {
+    const raid = await resolveRaidForContext();
+    player.lastRaidId = raid.raidId;
+  } catch {
+    // No active raid context; nothing to consume.
   }
   await writePlayer(userId, player);
 
@@ -811,7 +854,8 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
     };
   }
 
-  const { damage: submittedHpDamage, shieldDamage, outcome, startHand } = body;
+  const { damage: submittedHpDamage, shieldDamage, outcome } = body;
+  const startHand = body.startHand ?? run.startHand ?? [];
   validateRunDamage(submittedHpDamage, shieldDamage);
   const turnsUsed = sanitizeTurnsUsed(body.turnsUsed);
   const submittedTotal = submittedHpDamage + shieldDamage;
@@ -857,7 +901,7 @@ export async function finishRun(body: RunFinishRequest): Promise<RunFinishRespon
   // Credit player progress before attempting lethal settlement so the finisher
   // always keeps their streak and lifetime damage.
   const player = await readPlayer(userId);
-  const updatedPlayer = updatePlayerAfterRun(player, body, new Date());
+  const updatedPlayer = updatePlayerAfterRun(player, { ...body, startHand }, new Date());
   await writePlayer(userId, updatedPlayer);
 
   run.status = 'finished';

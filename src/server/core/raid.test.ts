@@ -11,6 +11,7 @@ import {
   applyPendingDamage,
   resetRaidData,
   carryOver,
+  skipCarryOver,
 } from './raid';
 
 const test = createDevvitTest();
@@ -204,6 +205,9 @@ test('finishRun rejects a run that is not over or has no game data, leaving it u
       { runId: run.runId, damage: 50, shieldDamage: 0, startHand: [], bonusHand: [] },
       { runId: run.runId, damage: 50, shieldDamage: 0, outcome: 'in-progress', startHand: [], bonusHand: [] },
       { runId: run.runId, damage: 50, shieldDamage: 0, outcome: 'enemy-dead' },
+      { runId: run.runId, damage: 50, shieldDamage: 0, outcome: 'enemy-dead', startHand: [] },
+      { runId: run.runId, damage: 50, shieldDamage: 0, outcome: 'enemy-dead', startHand: 'not-an-array', bonusHand: [] },
+      { runId: run.runId, damage: 50, shieldDamage: 0, outcome: 'enemy-dead', startHand: [1, 2], bonusHand: [] },
     ];
     for (const body of bad) {
       // @ts-expect-error deliberately malformed payload from the game client
@@ -380,6 +384,50 @@ test('finishRun persists the game-emitted hands', async () => {
     const init = await getInit();
     expect(init.player!.startHand).toEqual(['symbol_fire', 'symbol_leaf']);
     expect(init.player!.bonusHand).toEqual(['symbol_thorn']);
+  });
+});
+
+test('finishRun records a Unity-shaped finish that omits startHand and preserves the stored hand', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await redis.set(
+      'player:t2_testuser',
+      JSON.stringify({
+        streak: 0,
+        lastRunDay: yesterday,
+        startHand: ['symbol_fire', 'symbol_leaf'],
+        bonusHand: [],
+        totalDamage: 0,
+      }),
+    );
+
+    const run = await startRun();
+    // The Unity game omits startHand entirely; the server must fall back to the
+    // hand snapshotted on the RunRecord at run start.
+    const result = await finishRun({
+      runId: run.runId,
+      damage: 40,
+      shieldDamage: 10,
+      outcome: 'enemy-dead',
+      bonusHand: ['symbol_thorn'],
+      turnsUsed: 5,
+    });
+    expect(result.status).toBe('recorded');
+
+    const init = await getInit();
+    expect(init.damageBoard.participants).toBe(1);
+    expect(init.player!.startHand).toEqual(['symbol_fire', 'symbol_leaf']);
+    expect(init.player!.bonusHand).toEqual(['symbol_thorn']);
+
+    const duplicate = await finishRun({
+      runId: run.runId,
+      damage: 40,
+      shieldDamage: 10,
+      outcome: 'enemy-dead',
+      bonusHand: ['symbol_thorn'],
+    });
+    expect(duplicate.status).toBe('duplicate');
   });
 });
 
@@ -647,6 +695,82 @@ test('startRun clears the bonus hand when the streak broke at the transition', a
       bonusHand: string[];
     };
     expect(player.bonusHand).toEqual([]);
+  });
+});
+
+test('carryOver accepts a case/whitespace variant and persists the stored spelling', async () => {
+  await runWithContext(makeContext(), async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await seedPlayer({
+      streak: 0,
+      lastRunDay: yesterday,
+      startHand: [],
+      bonusHand: ['runicbolt', 'frostbite'],
+      totalDamage: 100,
+      lastRaidId: 'raid_old',
+    });
+    await seedDefeatedRaid('raid_old');
+    await seedDamageLedger('raid_old');
+    await createInitialRaid('t3_testpost', 'testsub');
+
+    const run = await startRun();
+    expect(run.carryOver).toEqual({ cards: ['runicbolt', 'frostbite'] });
+
+    const result = await carryOver('  RunicBolt ');
+    expect(result.bonusHand).toEqual(['runicbolt']);
+
+    const next = await startRun();
+    expect(next.carryOver).toBeUndefined();
+    expect(next.bonusHand).toEqual(['runicbolt']);
+  });
+});
+
+test('finishRun collapses case-variant duplicates before applying the cap', async () => {
+  await runWithContext(makeContext(), async () => {
+    await createInitialRaid('t3_testpost', 'testsub');
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await seedPlayer({
+      streak: 2,
+      lastRunDay: yesterday,
+      startHand: [],
+      bonusHand: ['RunicBolt'],
+      totalDamage: 0,
+    });
+
+    const run = await startRun();
+    await finish(run.runId, 10, 'enemy-dead', [], ['runicbolt', 'FROSTBITE', 'stonewall', 'extra_card']);
+
+    const init = await getInit();
+    // streak becomes 3; previous(1 distinct) + submitted deduped -> capped at 3, no double slot.
+    expect(init.player!.bonusHand).toEqual(['runicbolt', 'frostbite', 'stonewall']);
+  });
+});
+
+test('skipCarryOver consumes the transition without clearing ownership', async () => {
+  await runWithContext(makeContext(), async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await seedPlayer({
+      streak: 0,
+      lastRunDay: yesterday,
+      startHand: [],
+      bonusHand: ['runicbolt'],
+      totalDamage: 100,
+      lastRaidId: 'raid_old',
+    });
+    await seedDefeatedRaid('raid_old');
+    await seedDamageLedger('raid_old');
+    await createInitialRaid('t3_testpost', 'testsub');
+
+    const run = await startRun();
+    expect(run.carryOver).toEqual({ cards: ['runicbolt'] });
+
+    const skipped = await skipCarryOver();
+    expect(skipped.bonusHand).toEqual(['runicbolt']);
+
+    const next = await startRun();
+    expect(next.carryOver).toBeUndefined();
+    expect(next.runId).toBeTruthy();
+    expect(next.bonusHand).toEqual(['runicbolt']);
   });
 });
 

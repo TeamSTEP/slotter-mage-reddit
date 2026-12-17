@@ -5,7 +5,7 @@ import type {
   RunFinishRequest,
   RunStartRequest,
 } from '../../shared/api';
-import { getInit, startRun, finishRun, carryOver, RaidError } from '../core/raid';
+import { getInit, startRun, finishRun, carryOver, skipCarryOver, RaidError } from '../core/raid';
 
 export const api = new Hono();
 
@@ -44,6 +44,15 @@ api.post('/runs/carry-over', async (c) => {
   try {
     const body = await c.req.json<CarryOverRequest>();
     const data = await carryOver(body.cardId);
+    return c.json(data);
+  } catch (err) {
+    return errorResponse(c, err);
+  }
+});
+
+api.post('/runs/carry-over/skip', async (c) => {
+  try {
+    const data = await skipCarryOver();
     return c.json(data);
   } catch (err) {
     return errorResponse(c, err);
